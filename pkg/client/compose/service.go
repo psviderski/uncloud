@@ -10,6 +10,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/mount"
+	"github.com/docker/docker/api/types/network"
 	"github.com/opencontainers/go-digest"
 	"github.com/psviderski/uncloud/pkg/api"
 	cdi "tags.cncf.io/container-device-interface/pkg/parser"
@@ -53,6 +54,7 @@ func ServiceSpecFromCompose(project *types.Project, serviceName string) (api.Ser
 			Healthcheck: healthcheckFromCompose(service.HealthCheck),
 			Image:       service.Image,
 			Init:        service.Init,
+			NetworkMode: service.NetworkMode,
 			PidMode:     service.Pid,
 			Tty:         service.Tty,
 			OpenStdin:   service.StdinOpen,
@@ -448,6 +450,18 @@ func validateServicesExtensions(project *types.Project) error {
 					"simultaneously: Caddy config is auto-generated from ingress ports, use only one of them. "+
 					"Host mode ports in 'x-caddy' can be used with 'x-caddy'", service.Name)
 			}
+		}
+
+		// Unlike other unsupported features, network_mode is not ignored, so an unsupported value must be an error.
+		if service.NetworkMode != "" && service.NetworkMode != network.NetworkHost {
+			return fmt.Errorf("service '%s': unsupported network_mode '%s': only '%s' is supported",
+				service.Name, service.NetworkMode, network.NetworkHost)
+		}
+		// Both 'ports' and 'x-ports' are stored as port specs in the x-ports extension at this point.
+		if ports, ok := service.Extensions[PortsExtensionKey].([]api.PortSpec); ok && len(ports) > 0 &&
+			service.NetworkMode == network.NetworkHost {
+			return fmt.Errorf("service '%s': 'ports' and 'x-ports' cannot be used with network_mode '%s': "+
+				"the container binds its ports directly on the host", service.Name, network.NetworkHost)
 		}
 
 		if hook, ok := service.Extensions[PreDeployHookExtensionKey].(PreDeployHook); ok {

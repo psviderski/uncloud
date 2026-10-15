@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/network"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -303,14 +304,66 @@ func TestServiceSpec_Validate_CaddyAndPorts(t *testing.T) {
 	}
 }
 
+func TestServiceSpec_Validate_NetworkMode(t *testing.T) {
+	t.Parallel()
+
+	hostPort := PortSpec{ContainerPort: 3000, PublishedPort: 5000, Protocol: ProtocolTCP, Mode: PortModeHost}
+	ingressPort := PortSpec{Hostname: "app.example.com", ContainerPort: 8080, Protocol: ProtocolHTTPS}
+
+	tests := []struct {
+		name        string
+		networkMode string
+		ports       []PortSpec
+		wantErr     string
+	}{
+		{name: "default"},
+		{name: "default with ports", ports: []PortSpec{hostPort, ingressPort}},
+		{name: "host", networkMode: network.NetworkHost},
+		{name: "none", networkMode: "none", wantErr: "invalid network mode 'none'"},
+		{name: "bridge", networkMode: "bridge", wantErr: "invalid network mode 'bridge'"},
+		{name: "container", networkMode: "container:abc", wantErr: "invalid network mode 'container:abc'"},
+		{name: "service", networkMode: "service:db", wantErr: "invalid network mode 'service:db'"},
+		{
+			name:        "host with host port",
+			networkMode: network.NetworkHost,
+			ports:       []PortSpec{hostPort},
+			wantErr:     "ports cannot be published in host network mode",
+		},
+		{
+			name:        "host with ingress port",
+			networkMode: network.NetworkHost,
+			ports:       []PortSpec{ingressPort},
+			wantErr:     "ports cannot be published in host network mode",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			spec := ServiceSpec{
+				Name:      "test",
+				Container: ContainerSpec{Image: "nginx:latest", NetworkMode: tt.networkMode},
+				Ports:     tt.ports,
+			}
+			err := spec.Validate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestContainerSpec_Clone(t *testing.T) {
 	mode := os.FileMode(0o644)
 	original := ContainerSpec{
-		CapAdd:     []string{"NET_ADMIN"},
-		CapDrop:    []string{"ALL"},
-		PidMode:    "host",
-		Command:    []string{"sh", "-c", "echo hello"},
-		Entrypoint: []string{"/bin/bash"},
+		CapAdd:      []string{"NET_ADMIN"},
+		CapDrop:     []string{"ALL"},
+		PidMode:     "host",
+		NetworkMode: "host",
+		Command:     []string{"sh", "-c", "echo hello"},
+		Entrypoint:  []string{"/bin/bash"},
 		Env: EnvVars{
 			"FOO": "bar",
 			"BAZ": "qux",

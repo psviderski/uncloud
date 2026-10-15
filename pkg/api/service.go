@@ -12,6 +12,7 @@ import (
 
 	mapset "github.com/deckarep/golang-set/v2"
 	"github.com/distribution/reference"
+	"github.com/docker/docker/api/types/network"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/psviderski/uncloud/api/pb"
@@ -177,6 +178,11 @@ func (s *ServiceSpec) Validate() error {
 		}
 	}
 
+	if s.Container.NetworkMode == network.NetworkHost && len(s.Ports) > 0 {
+		return fmt.Errorf("ports cannot be published in host network mode: " +
+			"the container already uses the host's network stack")
+	}
+
 	for _, p := range s.Ports {
 		if (p.Mode == "" || p.Mode == PortModeIngress) &&
 			p.Protocol != ProtocolHTTP && p.Protocol != ProtocolHTTPS {
@@ -293,6 +299,9 @@ type ContainerSpec struct {
 	Labels map[string]string
 	// LogDriver overrides the default logging driver for the container. Each Docker daemon can have its own default.
 	LogDriver *LogDriver
+	// NetworkMode sets the network mode for the container. Currently only "" (the cluster network) or "host" is
+	// supported.
+	NetworkMode string
 	// PidMode sets the PID namespace mode for the container. Currently only "" or "host" is supported.
 	PidMode string
 	// Tty allocates a pseudo-TTY and connects the container's standard streams to it.
@@ -353,6 +362,10 @@ func (s *ContainerSpec) Validate() error {
 		if err := m.Validate(); err != nil {
 			return fmt.Errorf("invalid volume mount: %w", err)
 		}
+	}
+
+	if s.NetworkMode != "" && s.NetworkMode != network.NetworkHost {
+		return fmt.Errorf("invalid network mode '%s': only '%s' is supported", s.NetworkMode, network.NetworkHost)
 	}
 
 	return nil
