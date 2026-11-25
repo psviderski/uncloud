@@ -325,7 +325,7 @@ I'm grateful to the following projects that inspired Uncloud's design and implem
 * [Tailscale](https://tailscale.com/) — for pioneering the vision of decentralised flat mesh networking with an amazing
   user experience that feels like magic.
 * [Talos Linux](https://github.com/siderolabs/talos)
-  and [KubeSpan](https://www.talos.dev/v1.10/talos-guides/network/kubespan/) — for inspiring Uncloud's API routing
+  and [KubeSpan](https://docs.siderolabs.com/talos/v1.14/networking/kubespan) — for inspiring Uncloud's API routing
   design with [grpc-proxy](https://github.com/siderolabs/grpc-proxy) and for their elegant approach to secure
   WireGuard-based overlay networking with zero configuration.
 * [Docker Swarm Classic](https://github.com/docker-archive/classicswarm) and

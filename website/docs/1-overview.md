@@ -73,7 +73,7 @@ Docker containers running on different machines get **unique IP addresses** from
 **communicate directly** as if they were on a single machine without opening up any host ports to the internet.
 
 The design and implementation were highly inspired by
-Talos [KubeSpan](https://www.talos.dev/v1.10/talos-guides/network/kubespan/).
+Talos [KubeSpan](https://docs.siderolabs.com/talos/v1.14/networking/kubespan).
 
 ### Managed DNS service (optional)
 
