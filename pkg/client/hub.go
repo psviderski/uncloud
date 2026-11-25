@@ -16,10 +16,14 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// DefaultHubEndpoint is the API endpoint of Uncloud Hub.
+const DefaultHubEndpoint = "https://hub.uncloud.run"
+
 // ConnectHub connects the cluster to Uncloud Hub at the endpoint with a single-use connection token issued in Hub.
 // Every machine then opens a tunnel to Hub, see WaitHubTunnel.
 func (cli *Client) ConnectHub(ctx context.Context, endpoint, token string) (*pb.HubConnection, error) {
-	return cli.ClusterClient.ConnectHub(ctx, &pb.ConnectHubRequest{Endpoint: endpoint, Token: token})
+	conn, err := cli.ClusterClient.ConnectHub(ctx, &pb.ConnectHubRequest{Endpoint: endpoint, Token: token})
+	return conn, hubError(err)
 }
 
 // DisconnectHub disconnects the cluster from Hub and returns the removed connection. Every machine then closes its
@@ -29,7 +33,7 @@ func (cli *Client) DisconnectHub(ctx context.Context) (*pb.HubConnection, error)
 	if status.Code(err) == codes.NotFound {
 		return nil, api.ErrNotFound
 	}
-	return conn, err
+	return conn, hubError(err)
 }
 
 // InspectHubConnection returns the connection of the cluster to Hub or api.ErrNotFound if the cluster isn't
@@ -39,7 +43,18 @@ func (cli *Client) InspectHubConnection(ctx context.Context) (*pb.HubConnection,
 	if status.Code(err) == codes.NotFound {
 		return nil, api.ErrNotFound
 	}
-	return conn, err
+	return conn, hubError(err)
+}
+
+// hubError adds upgrade instructions to the message of the Unimplemented error from a machine daemon that doesn't
+// support Hub. The error keeps the Unimplemented code.
+func hubError(err error) error {
+	if status.Code(err) == codes.Unimplemented {
+		return status.Errorf(codes.Unimplemented,
+			"machine daemon doesn't support Hub, upgrade it to the latest version: %s (%s)",
+			grpcversion.ReleaseURL, status.Convert(err).Message())
+	}
+	return err
 }
 
 // WaitHubTunnelOptions configures WaitHubTunnel.
@@ -81,15 +96,14 @@ func (cli *Client) WaitHubTunnel(ctx context.Context, machineNameOrID string, op
 			}
 		case err := <-errs:
 			if status.Code(err) == codes.Unimplemented {
-				err = fmt.Errorf("machine daemon doesn't support Hub, upgrade it to the latest version: %s: %w",
-					grpcversion.ReleaseURL, err)
-				pw.Event(progress.ErrorMessageEvent(eventID, err.Error()))
+				err = hubError(err)
+				pw.Event(progress.ErrorMessageEvent(eventID, status.Convert(err).Message()))
 				return err
 			}
 			// The stream ends if the machine restarts, so watch it again until ctx is done.
 			lastErr = err
 			pw.Event(progress.NewEvent(eventID, progress.Working,
-				fmt.Sprintf("Reconnecting (lost connection to machine: %v)", err)))
+				fmt.Sprintf("Reconnecting (lost connection to machine: %s)", status.Convert(err).Message())))
 		case <-ticker.C:
 			if last != nil && last.State == pb.HubTunnel_RETRYING {
 				reportHubTunnel(pw, eventID, last, opts)
@@ -99,23 +113,14 @@ func (cli *Client) WaitHubTunnel(ctx context.Context, machineNameOrID string, op
 				return ctx.Err()
 			}
 
-			reason := "no response from machine"
-			switch {
-			case lastErr != nil:
-				reason = lastErr.Error()
-			case last != nil && last.LastError != "":
-				reason = last.LastError
-			case last != nil:
-				reason = "tunnel is " + strings.ToLower(last.State.String())
-			}
-
-			action := "not connected"
+			reason := hubTunnelWaitReason(last, lastErr, opts)
+			action := "connected"
 			if opts.Close {
-				action = "not closed"
+				action = "closed"
 			}
-			msg := fmt.Sprintf("%s after %s: %s", action, time.Since(start).Round(time.Second), reason)
-			pw.Event(progress.ErrorMessageEvent(eventID, msg))
-			return fmt.Errorf("%s: %w", msg, ctx.Err())
+			pw.Event(progress.ErrorMessageEvent(eventID, fmt.Sprintf("Not %s (%s)", action, reason)))
+			return fmt.Errorf("not %s after %s: %s: %w",
+				action, time.Since(start).Round(time.Second), reason, ctx.Err())
 		}
 	}
 }
@@ -162,6 +167,27 @@ func (cli *Client) watchHubTunnel(ctx context.Context, machineNameOrID string) (
 	}()
 
 	return tunnels, errs
+}
+
+// hubTunnelWaitReason returns why the tunnel didn't open or close in time given its last state and the last error
+// from watching it, either of which can be nil.
+func hubTunnelWaitReason(t *pb.HubTunnel, watchErr error, opts WaitHubTunnelOptions) string {
+	switch {
+	case watchErr != nil:
+		return "lost connection to machine: " + status.Convert(watchErr).Message()
+	case t == nil:
+		return "no response from machine"
+	case opts.Close:
+		// The tunnel is still for the cluster because the machine hasn't received the removed connection yet.
+		return "machine still uses the connection"
+	case t.ClusterId != opts.ClusterID:
+		return "connection not synced to machine"
+	// The last error is kept after the tunnel opens again, so it's only current when the machine retries.
+	case t.State == pb.HubTunnel_RETRYING && t.LastError != "":
+		return t.LastError
+	default:
+		return "tunnel is " + strings.ToLower(t.State.String())
+	}
 }
 
 // reportHubTunnel reports the state of the tunnel and whether the wait is done. It returns an error if the tunnel
