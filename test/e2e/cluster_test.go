@@ -454,6 +454,7 @@ func TestClusterLifecycle(t *testing.T) {
 
 	t.Run("Hub connection", func(t *testing.T) {
 		hub, endpoint := startFakeHub(t, ctx, c.Name)
+		connectOpts := client.ConnectHubOptions{Endpoint: endpoint}
 
 		cli, err := c.Machines[0].Connect(ctx)
 		require.NoError(t, err)
@@ -481,12 +482,12 @@ func TestClusterLifecycle(t *testing.T) {
 		_, err = cli.InspectHubConnection(ctx)
 		require.ErrorIs(t, err, api.ErrNotFound)
 
-		_, err = cli.ConnectHub(ctx, endpoint, "invalid-token")
+		_, err = cli.ConnectHub(ctx, "invalid-token", connectOpts)
 		assert.Equal(t, codes.Unauthenticated, status.Code(err), err)
 		_, err = cli.InspectHubConnection(ctx)
 		require.ErrorIs(t, err, api.ErrNotFound, "failed connection must not be stored")
 
-		conn, err := cli.ConnectHub(ctx, endpoint, hub.IssueToken("hub-cluster-1"))
+		conn, err := cli.ConnectHub(ctx, hub.IssueToken("hub-cluster-1"), connectOpts)
 		require.NoError(t, err)
 		assert.Equal(t, "hub-cluster-1", conn.ClusterId)
 		assert.Equal(t, endpoint, conn.Endpoint)
@@ -505,7 +506,7 @@ func TestClusterLifecycle(t *testing.T) {
 		_, err = pb.NewClusterClient(apiConn).RemoveMachine(ctx, &pb.RemoveMachineRequest{Id: c.Machines[2].ID})
 		assert.Equal(t, codes.PermissionDenied, status.Code(err), err)
 
-		_, err = cli.ConnectHub(ctx, endpoint, hub.IssueToken("hub-cluster-1"))
+		_, err = cli.ConnectHub(ctx, hub.IssueToken("hub-cluster-1"), connectOpts)
 		assert.Equal(t, codes.AlreadyExists, status.Code(err), err)
 
 		// A machine reopens its tunnel after Hub closes it. Hub accepts a machine it doesn't know, like a machine
@@ -534,7 +535,7 @@ func TestClusterLifecycle(t *testing.T) {
 		require.ErrorIs(t, err, api.ErrNotFound)
 
 		// The cluster can connect again with a new token.
-		_, err = cli.ConnectHub(ctx, endpoint, hub.IssueToken("hub-cluster-2"))
+		_, err = cli.ConnectHub(ctx, hub.IssueToken("hub-cluster-2"), connectOpts)
 		require.NoError(t, err)
 		waitTunnels(client.WaitHubTunnelOptions{ClusterID: "hub-cluster-2"})
 

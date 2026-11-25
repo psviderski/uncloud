@@ -56,7 +56,7 @@ func connect(ctx context.Context, uncli *cli.CLI, opts connectOptions) error {
 	}
 	defer clusterClient.Close()
 
-	conn, err := clusterClient.ConnectHub(ctx, opts.endpoint, opts.token)
+	conn, err := clusterClient.ConnectHub(ctx, opts.token, client.ConnectHubOptions{Endpoint: opts.endpoint})
 	if err != nil {
 		st := status.Convert(err)
 		switch st.Code() {

@@ -19,9 +19,20 @@ import (
 // DefaultHubEndpoint is the API endpoint of Uncloud Hub.
 const DefaultHubEndpoint = "https://hub.uncloud.run"
 
-// ConnectHub connects the cluster to Uncloud Hub at the endpoint with a single-use connection token issued in Hub.
+// ConnectHubOptions configures ConnectHub.
+type ConnectHubOptions struct {
+	// Endpoint is the API endpoint of Hub to connect to. Defaults to DefaultHubEndpoint if empty.
+	Endpoint string
+}
+
+// ConnectHub connects the cluster to Uncloud Hub with a single-use connection token issued in Hub.
 // Every machine then opens a tunnel to Hub, see WaitHubTunnel.
-func (cli *Client) ConnectHub(ctx context.Context, endpoint, token string) (*pb.HubConnection, error) {
+func (cli *Client) ConnectHub(ctx context.Context, token string, opts ConnectHubOptions) (*pb.HubConnection, error) {
+	endpoint := opts.Endpoint
+	if endpoint == "" {
+		endpoint = DefaultHubEndpoint
+	}
+
 	conn, err := cli.ClusterClient.ConnectHub(ctx, &pb.ConnectHubRequest{Endpoint: endpoint, Token: token})
 	return conn, hubError(err)
 }
