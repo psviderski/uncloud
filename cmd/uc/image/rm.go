@@ -109,7 +109,7 @@ func remove(ctx context.Context, uncli *cli.CLI, images []string, opts removeOpt
 			title = "Proceed with image removal on " + tui.NameStyle.Render(cluster) + confirmStyle.Render("?")
 		}
 
-		confirmed, err := tui.Confirm(title)
+		confirmed, err := tui.Confirm(ctx, title)
 		if err != nil {
 			return fmt.Errorf("confirm image removal: %w", err)
 		}

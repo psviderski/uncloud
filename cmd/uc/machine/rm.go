@@ -131,7 +131,7 @@ func remove(ctx context.Context, uncli *cli.CLI, nameOrID string, opts removeOpt
 	}
 
 	if !opts.yes {
-		confirmed, err := tui.Confirm("")
+		confirmed, err := tui.Confirm(ctx, "")
 		if err != nil {
 			return fmt.Errorf("confirm removal: %w", err)
 		}

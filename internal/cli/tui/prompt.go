@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"fmt"
 	"os"
 
 	"charm.land/huh/v2"
@@ -10,7 +12,19 @@ import (
 
 // Confirm shows a confirmation prompt with a yellow-styled title.
 // If title is empty, it defaults to "Do you want to continue?".
-func Confirm(title string) (bool, error) {
+// It returns false without an error if ctx is cancelled before the user answers, e.g. when interrupted with Ctrl+C.
+func Confirm(ctx context.Context, title string) (bool, error) {
+	return confirm(ctx, title, ThemeConfirm())
+}
+
+// ConfirmDanger shows a confirmation prompt with a red-styled title for dangerous actions.
+// If title is empty, it defaults to "Do you want to continue?".
+// It returns false without an error if ctx is cancelled before the user answers, e.g. when interrupted with Ctrl+C.
+func ConfirmDanger(ctx context.Context, title string) (bool, error) {
+	return confirm(ctx, title, ThemeConfirmDanger())
+}
+
+func confirm(ctx context.Context, title string, theme huh.Theme) (bool, error) {
 	if title == "" {
 		title = "Do you want to continue?"
 	}
@@ -24,15 +38,39 @@ func Confirm(title string) (bool, error) {
 				Negative("No").
 				Value(&confirmed),
 		),
-	).WithTheme(ThemeConfirm()).
+	).WithTheme(theme).
 		WithAccessible(true).
 		// Render to stderr so stdout stays clean for command output.
 		WithOutput(os.Stderr)
-	if err := form.Run(); err != nil {
+	if err := runAccessibleForm(ctx, form); err != nil {
+		if ctx.Err() != nil {
+			return false, nil
+		}
 		return false, err
 	}
 
 	return confirmed, nil
+}
+
+// runAccessibleForm runs the form until the user submits it or ctx is cancelled. Unlike huh.Form.RunWithContext,
+// it stops waiting for input when ctx is cancelled as huh ignores ctx in accessible mode. The form must be
+// accessible and render to stderr. A full-screen form must be run with huh.Form.RunWithContext instead so
+// the terminal is restored before it returns.
+func runAccessibleForm(ctx context.Context, form *huh.Form) error {
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- form.Run()
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		// The form goroutine stays blocked reading the input until the process exits.
+		// End the prompt line so the next output doesn't follow the echoed ^C.
+		fmt.Fprintln(os.Stderr)
+		return ctx.Err()
+	}
 }
 
 // ThemeConfirm returns a huh theme with a bold yellow title style for the confirmation prompt.

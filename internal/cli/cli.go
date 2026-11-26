@@ -214,7 +214,7 @@ func (cli *CLI) initRemoteMachine(ctx context.Context, opts InitClusterOptions) 
 	}
 	if minfo.Id != "" {
 		if !opts.AutoConfirm {
-			if err = promptResetMachine(); err != nil {
+			if err = promptResetMachine(ctx); err != nil {
 				return nil, err
 			}
 		}
@@ -375,7 +375,7 @@ func (cli *CLI) AddMachine(ctx context.Context, opts AddMachineOptions) (_ *clie
 		}
 
 		if !opts.AutoConfirm {
-			if err = promptResetMachine(); err != nil {
+			if err = promptResetMachine(ctx); err != nil {
 				return nil, nil, err
 			}
 		}

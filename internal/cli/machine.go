@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/huh/v2"
 	"github.com/cenkalti/backoff/v4"
 	"github.com/psviderski/uncloud/api/pb"
 	"github.com/psviderski/uncloud/internal/cli/tui"
@@ -98,35 +97,24 @@ func provisionMachine(ctx context.Context, exec sshexec.Executor, version string
 	return nil
 }
 
-func promptResetMachine() error {
+func promptResetMachine(ctx context.Context) error {
 	if !tui.IsTerminalAvailable() {
 		return errors.New("the remote machine is already initialised as a cluster member; " +
 			"cannot ask to confirm reset in non-interactive mode, " +
 			"use --yes flag or set UNCLOUD_AUTO_CONFIRM=true to auto-confirm")
 	}
 
-	fmt.Fprintln(os.Stderr, tui.Red.Render("The remote machine is already initialised as a cluster member. Resetting it will:\n"+
-		"- Remove all service containers from the machine\n"+
-		"- Reset the Uncloud daemon on the machine to the uninitialised state"))
+	fmt.Fprintln(os.Stderr,
+		tui.Red.Render("The remote machine is already initialised as a cluster member. Resetting it will:\n"+
+			"- Remove all service containers from the machine\n"+
+			"- Reset the Uncloud daemon on the machine to the uninitialised state"))
 
-	var confirm bool
-	form := huh.NewForm(
-		huh.NewGroup(
-			huh.NewConfirm().
-				Title("Do you want to reset it first?").
-				Affirmative("Yes!").
-				Negative("No").
-				Value(&confirm),
-		),
-	).WithTheme(tui.ThemeConfirmDanger()).
-		WithAccessible(true).
-		// Render to stderr so stdout stays clean for command output.
-		WithOutput(os.Stderr)
-	if err := form.Run(); err != nil {
+	confirmed, err := tui.ConfirmDanger(ctx, "Do you want to reset it first?")
+	if err != nil {
 		return fmt.Errorf("prompt user to confirm: %w", err)
 	}
 
-	if !confirm {
+	if !confirmed {
 		return fmt.Errorf("remote machine is already initialised as a cluster member")
 	}
 

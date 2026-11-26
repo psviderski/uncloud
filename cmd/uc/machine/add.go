@@ -224,7 +224,7 @@ func add(ctx context.Context, uncli *cli.CLI, remoteMachine *cli.RemoteMachine, 
 		fmt.Println()
 
 		if !opts.yes {
-			confirmed, err := tui.Confirm("Proceed with deployment?")
+			confirmed, err := tui.Confirm(ctx, "Proceed with deployment?")
 			if err != nil {
 				return fmt.Errorf("confirm deployment: %w", err)
 			}

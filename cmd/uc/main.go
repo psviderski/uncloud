@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"strings"
@@ -162,13 +163,28 @@ func main() {
 		volume.NewRootCommand(),
 		wg.NewRootCommand(),
 	)
-	if err := cmd.Execute(); err != nil {
-		if cancelled, ok := errors.AsType[*cli.CancelledError](err); ok {
-			fmt.Fprintln(os.Stderr, cancelled.Error())
-			os.Exit(1)
+
+	ctx, stop := notifyInterrupt(context.Background())
+	err := cmd.ExecuteContext(ctx)
+	interrupted, isInterrupted := errors.AsType[*interruptedError](context.Cause(ctx))
+	stop()
+
+	if cancelled, ok := errors.AsType[*cli.CancelledError](err); ok {
+		fmt.Fprintln(os.Stderr, cancelled.Error())
+		if isInterrupted {
+			os.Exit(interrupted.exitCode())
 		}
-		cobra.CheckErr(err)
+		os.Exit(1)
 	}
+
+	if isInterrupted {
+		// The error of an interrupted command is most likely a context cancellation or broken connection error
+		// that isn't useful to the user.
+		slog.Debug("Command interrupted.", "signal", interrupted.signal, "err", err)
+		os.Exit(interrupted.exitCode())
+	}
+
+	cobra.CheckErr(err)
 }
 
 // applyGlobalFlagsFromCompletionArgs parses the global flags from the raw arguments of a __complete command and applies

@@ -252,7 +252,7 @@ func runDeploy(ctx context.Context, uncli *cli.CLI, opts deployOptions) error {
 			title = "Proceed with deployment to " + tui.NameStyle.Render(deployTarget) + confirmStyle.Render("?")
 		}
 
-		confirmed, err := tui.Confirm(title)
+		confirmed, err := tui.Confirm(ctx, title)
 		if err != nil {
 			return fmt.Errorf("confirm deployment: %w", err)
 		}

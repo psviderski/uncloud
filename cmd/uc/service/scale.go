@@ -152,7 +152,7 @@ func scale(ctx context.Context, uncli *cli.CLI, opts scaleOptions) error {
 			title = "Proceed with scaling on " + tui.NameStyle.Render(deployTarget) + confirmStyle.Render("?")
 		}
 
-		confirmed, err := tui.Confirm(title)
+		confirmed, err := tui.Confirm(ctx, title)
 		if err != nil {
 			return fmt.Errorf("confirm scaling: %w", err)
 		}
