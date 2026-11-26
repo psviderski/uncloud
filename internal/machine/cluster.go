@@ -307,8 +307,7 @@ func (cc *clusterController) Run(ctx context.Context) error {
 
 // stopAPIServer gracefully stops the network API server with a timeout.
 func (cc *clusterController) stopAPIServer() {
-	timeout := 10 * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), apiServersStopTimeout)
 	defer cancel()
 
 	stopped := make(chan struct{})
@@ -320,7 +319,7 @@ func (cc *clusterController) stopAPIServer() {
 
 	select {
 	case <-ctx.Done():
-		slog.Warn("Network API server graceful stop timed out, forcing stop.", "timeout", timeout)
+		slog.Warn("Network API server graceful stop timed out, forcing stop.", "timeout", apiServersStopTimeout)
 		cc.server.Stop()
 	case <-stopped:
 	}

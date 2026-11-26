@@ -1508,6 +1508,9 @@ func (s *Server) ExecContainer(stream pb.Docker_ExecContainerServer) error {
 		return status.Errorf(codes.Internal, "attach to exec: %v", err)
 	}
 	defer attachConn.Close()
+	// The Docker client doesn't close the attached connection when ctx is done. Close it to stop waiting for output
+	// from an idle process when the client disconnects or the machine shuts down.
+	defer context.AfterFunc(ctx, attachConn.Close)()
 
 	// Create a cancelable context for the input handler
 	handlerCtx, cancelInput := context.WithCancel(ctx)
@@ -1537,8 +1540,13 @@ func (s *Server) ExecContainer(stream pb.Docker_ExecContainerServer) error {
 
 	// Wait for the output goroutine to complete (it signals when done)
 	// We only wait for the output handler goroutine, not for the stdin one.
-	if err := <-outputDone; err != nil {
-		slog.Warn("Error in exec output handler", "err", err, "exec_id", execResp.ID)
+	outputErr := <-outputDone
+	if ctx.Err() != nil {
+		// The attached connection may have been closed before the process exited, so don't report an exit code.
+		return status.FromContextError(ctx.Err()).Err()
+	}
+	if outputErr != nil {
+		slog.Warn("Error in exec output handler", "err", outputErr, "exec_id", execResp.ID)
 	}
 	// Do a best-effort cancellation of the stdin handler.
 	// We can't guarantee immediate exit because it may be blocked on stream.Recv(), but at

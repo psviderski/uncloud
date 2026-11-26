@@ -25,6 +25,7 @@ import (
 	"github.com/psviderski/uncloud/internal/corrosion"
 	"github.com/psviderski/uncloud/internal/docker"
 	"github.com/psviderski/uncloud/internal/fs"
+	"github.com/psviderski/uncloud/internal/grpcshutdown"
 	"github.com/psviderski/uncloud/internal/grpcversion"
 	"github.com/psviderski/uncloud/internal/journal"
 	apiproxy "github.com/psviderski/uncloud/internal/machine/api/proxy"
@@ -71,6 +72,11 @@ const (
 	DefaultCaddyAdminSockPath = "/run/uncloud/caddy/admin.sock"
 	// DefaultCorrosionRunDir is the default runtime directory for the Corrosion service.
 	DefaultCorrosionRunDir = "/run/uncloud/corrosion"
+
+	// apiStreamsGracePeriod is how long open API streams can run on shutdown before they're cancelled.
+	apiStreamsGracePeriod = 5 * time.Second
+	// apiServersStopTimeout is how long the API servers can stop gracefully before they're forcefully stopped.
+	apiServersStopTimeout = 15 * time.Second
 )
 
 type Config struct {
@@ -207,6 +213,8 @@ type Machine struct {
 	// clusterAPIServer is the client-facing gRPC server that routes API requests across the cluster. It sends requests
 	// to one or more local or remote machines and aggregates their responses.
 	clusterAPIServer *grpc.Server
+	// streamCanceller ends the streams still open on the machine and cluster API servers when the machine shuts down.
+	streamCanceller *grpcshutdown.StreamCanceller
 
 	// mu protects the Machine from concurrent reads and writes.
 	mu sync.RWMutex
@@ -284,10 +292,11 @@ func NewMachine(config *Config) (*Machine, error) {
 	// Init the client-facing API server that routes requests to local or remote machines.
 	mapper := apiproxy.NewCorrosionMapper(corroStore)
 	proxyDirector := apiproxy.NewDirector(config.MachineAPISockPath, constants.UncloudAPIPort, mapper)
+	streamCanceller := grpcshutdown.NewStreamCanceller()
 	clusterAPIServer := grpc.NewServer(
 		grpc.ForceServerCodecV2(proxy.Codec()),
-		// The unknown service handler serves all requests as streams so only a stream interceptor is needed.
-		grpc.StreamInterceptor(grpcversion.ServerStreamInterceptor),
+		// The unknown service handler serves all requests as streams so only stream interceptors are needed.
+		grpc.ChainStreamInterceptor(grpcversion.ServerStreamInterceptor, streamCanceller.Interceptor),
 		grpc.UnknownServiceHandler(
 			proxy.TransparentHandler(proxyDirector.Director),
 		),
@@ -303,9 +312,10 @@ func NewMachine(config *Config) (*Machine, error) {
 		store:            corroStore,
 		cluster:          c,
 		dockerService:    dockerService,
-		clusterAPIServer: clusterAPIServer,
-		proxyDirector:    proxyDirector,
 		caddyService:     caddyconfig.NewService(config.CaddyConfigDir),
+		proxyDirector:    proxyDirector,
+		clusterAPIServer: clusterAPIServer,
+		streamCanceller:  streamCanceller,
 	}
 
 	// Machine IP will only be available after the machine is initialised as a cluster member so wrap it in a function.
@@ -329,31 +339,21 @@ func NewMachine(config *Config) (*Machine, error) {
 	caddyStorageServer := caddystorage.NewServer(caddyStore)
 
 	leaseServer := distlockgrpc.NewServer(distlock.NewMemoryStore())
-	m.machineAPIServer = newGRPCServer(m, c, m.dockerServer, caddyServer, caddyStorageServer, leaseServer)
+
+	machineAPIServer := grpc.NewServer(grpc.StreamInterceptor(streamCanceller.Interceptor))
+	pb.RegisterMachineServer(machineAPIServer, m)
+	pb.RegisterClusterServer(machineAPIServer, c)
+	pb.RegisterDockerServer(machineAPIServer, m.dockerServer)
+	pb.RegisterCaddyServer(machineAPIServer, caddyServer)
+	pb.RegisterCaddyStorageServer(machineAPIServer, caddyStorageServer)
+	distlockgrpc.RegisterLeaseServer(machineAPIServer, leaseServer)
+	m.machineAPIServer = machineAPIServer
 
 	if m.Initialised() {
 		close(m.initialised)
 	}
 
 	return m, nil
-}
-
-func newGRPCServer(
-	m pb.MachineServer,
-	c pb.ClusterServer,
-	d pb.DockerServer,
-	caddy pb.CaddyServer,
-	caddyStorage pb.CaddyStorageServer,
-	lease distlockgrpc.LeaseServer,
-) *grpc.Server {
-	s := grpc.NewServer()
-	pb.RegisterMachineServer(s, m)
-	pb.RegisterClusterServer(s, c)
-	pb.RegisterDockerServer(s, d)
-	pb.RegisterCaddyServer(s, caddy)
-	pb.RegisterCaddyStorageServer(s, caddyStorage)
-	distlockgrpc.RegisterLeaseServer(s, lease)
-	return s
 }
 
 // Started returns a channel that is closed when the machine and cluster API servers are ready to serve requests.
@@ -626,13 +626,22 @@ func (m *Machine) Run(ctx context.Context) error {
 	// Shutdown goroutine.
 	errGroup.Go(func() error {
 		<-ctx.Done()
+		// Let in-flight requests such as Reset finish, then end long-running streams such as watches and followed
+		// logs. Graceful stop would otherwise wait for them until clients disconnect.
+		cancelStreams := time.AfterFunc(apiStreamsGracePeriod, m.streamCanceller.Cancel)
+		defer cancelStreams.Stop()
+		forceStop := time.AfterFunc(apiServersStopTimeout, func() {
+			slog.Warn("API servers graceful stop timed out, forcing stop.", "timeout", apiServersStopTimeout)
+			m.machineAPIServer.Stop()
+			m.clusterAPIServer.Stop()
+		})
+		defer forceStop.Stop()
+
 		slog.Info("Stopping machine API server.")
-		// TODO: implement timeout for graceful shutdown.
 		m.machineAPIServer.GracefulStop()
 		slog.Info("Machine API server stopped.")
 
 		slog.Info("Stopping cluster API server.")
-		// TODO: implement timeout for graceful shutdown.
 		m.clusterAPIServer.GracefulStop()
 		// Close the proxy director to close all backend connections.
 		m.proxyDirector.Close()
