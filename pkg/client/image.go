@@ -276,6 +276,9 @@ func (cli *Client) PushImage(ctx context.Context, image string, opts PushImageOp
 	return errors.Join(errs...)
 }
 
+// pushCleanupTimeout is how long removing the temporary resources created for an image push can take.
+const pushCleanupTimeout = 30 * time.Second
+
 // pushImageToMachine pushes a local Docker image to a specific machine using local port forwarding to its unregistry.
 func (cli *Client) pushImageToMachine(
 	ctx context.Context,
@@ -381,14 +384,18 @@ func (cli *Client) pushImageToMachine(
 
 	// Cleanup function to remove temporary resources and stop proxies.
 	cleanup := func() {
+		// Remove the temporary resources even if ctx is cancelled.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushCleanupTimeout)
+		defer cancel()
+
 		// Remove temporary image tag.
 		if pushImageTag != "" {
-			dockerCli.ImageRemove(ctx, pushImageTag, image.RemoveOptions{})
+			dockerCli.ImageRemove(cleanupCtx, pushImageTag, image.RemoveOptions{})
 		}
 
 		// Remove socat proxy container.
 		if proxyCtrID != "" {
-			dockerCli.ContainerRemove(ctx, proxyCtrID, container.RemoveOptions{Force: true})
+			dockerCli.ContainerRemove(cleanupCtx, proxyCtrID, container.RemoveOptions{Force: true})
 		}
 
 		// Remove the unix socket file used for rootless Docker proxying.
@@ -685,7 +692,10 @@ func runSocatProxyContainer(ctx context.Context, dockerCli *docker.Client, socat
 	}
 
 	cleanup := func() {
-		dockerCli.ContainerRemove(ctx, resp.ID, container.RemoveOptions{Force: true})
+		// Remove the container even if ctx is cancelled.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushCleanupTimeout)
+		defer cancel()
+		dockerCli.ContainerRemove(cleanupCtx, resp.ID, container.RemoveOptions{Force: true})
 	}
 
 	if err = dockerCli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {

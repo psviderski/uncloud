@@ -31,6 +31,10 @@ func (e *PreDeployHookError) Unwrap() error {
 // DefaultPreDeployTimeout is the maximum duration to wait for a pre-deploy hook container to complete.
 const DefaultPreDeployTimeout = 5 * time.Minute
 
+// preDeployStopTimeout is how long stopping a pre-deploy hook container can take after the timeout or cancellation.
+// It exceeds the default Docker stop grace period of 10 seconds before the container is killed.
+const preDeployStopTimeout = 30 * time.Second
+
 // StopPreDeployOperation stops a running pre-deploy hook container from a previous deployment.
 type StopPreDeployOperation struct {
 	MachineID string
@@ -127,8 +131,11 @@ func (o *RunPreDeployOperation) waitForExit(
 	for {
 		select {
 		case <-timeoutCtx.Done():
-			// Stop the container on timeout or context cancellation.
-			_ = cli.StopContainer(ctx, o.ServiceID, containerID, container.StopOptions{})
+			// Stop the container on timeout or context cancellation. Detach from ctx so the container is stopped
+			// even if ctx is cancelled.
+			stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), preDeployStopTimeout)
+			_ = cli.StopContainer(stopCtx, o.ServiceID, containerID, container.StopOptions{})
+			cancelStop()
 
 			ctrID := containerID
 			if ctr != nil {
@@ -136,7 +143,7 @@ func (o *RunPreDeployOperation) waitForExit(
 			}
 			if ctx.Err() != nil {
 				// The parent context has been cancelled before the timeout.
-				pw.Event(progress.NewEvent(eventID, progress.Error, "Cancelled"))
+				pw.Event(progress.NewEvent(eventID, progress.Error, "Interrupted"))
 				return fmt.Errorf("pre-deploy hook container '%s': %w", ctrID, ctx.Err())
 			}
 			pw.Event(progress.NewEvent(eventID, progress.Error, fmt.Sprintf("Timeout (%s)", timeout)))

@@ -246,6 +246,10 @@ func runDeploy(ctx context.Context, uncli *cli.CLI, opts deployOptions) error {
 	}, uncli.ProgressOut(), title)
 	if err != nil {
 		fmt.Println()
+		if ctx.Err() != nil {
+			return cli.Cancelled("Deploy interrupted. Some changes may have already been applied. " +
+				"Run 'uc deploy' again to finish the deployment.")
+		}
 
 		tail := failedContainerLogsTail()
 		if hookErr, ok := errors.AsType[*operation.PreDeployHookError](err); ok {

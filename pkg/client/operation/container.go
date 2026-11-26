@@ -55,9 +55,14 @@ func (o *RunContainerOperation) Execute(ctx context.Context, cli Client) error {
 
 	opts := api.WaitContainerHealthyOptions{MonitorPeriod: o.Spec.UpdateConfig.MonitorPeriod}
 	if err = cli.WaitContainerHealthy(ctx, o.ServiceID, resp.ID, opts); err != nil {
+		newCtr := fmt.Sprintf("%s/%s", o.Spec.Name, stringid.TruncateID(resp.ID))
+		if ctx.Err() != nil {
+			// The deployment has been cancelled. Leave the container running and its progress
+			// at the interrupted monitoring step.
+			return fmt.Errorf("wait for container '%s' to become healthy: %w", newCtr, ctx.Err())
+		}
 		return &ContainerHealthError{
-			error: fmt.Errorf("container '%s/%s' failed to become healthy: %w",
-				o.Spec.Name, stringid.TruncateID(resp.ID), err),
+			error:       fmt.Errorf("container '%s' failed to become healthy: %w", newCtr, err),
 			ServiceName: o.Spec.Name,
 			ContainerID: resp.ID,
 			MachineName: o.MachineName,
@@ -207,6 +212,13 @@ func (o *ReplaceContainerOperation) Execute(ctx context.Context, cli Client) err
 	if !o.SkipHealthMonitor {
 		opts := api.WaitContainerHealthyOptions{MonitorPeriod: o.Spec.UpdateConfig.MonitorPeriod}
 		if err = cli.WaitContainerHealthy(newCtx, o.ServiceID, resp.ID, opts); err != nil {
+			newCtr := fmt.Sprintf("%s/%s", o.Spec.Name, stringid.TruncateID(resp.ID))
+			if ctx.Err() != nil {
+				// The deployment has been cancelled. Leave the new container running and its progress
+				// at the interrupted monitoring step.
+				return fmt.Errorf("wait for new container '%s' to become healthy: %w", newCtr, ctx.Err())
+			}
+
 			// New container failed to become healthy. Stop it and roll back to the previous container.
 			// Don't remove the new stopped container to allow users to inspect logs and state.
 
@@ -214,7 +226,6 @@ func (o *ReplaceContainerOperation) Execute(ctx context.Context, cli Client) err
 			ctxWithoutProgress := progress.WithContextWriter(ctx, nil)
 			_ = cli.StopContainer(ctxWithoutProgress, o.ServiceID, resp.ID, stopOptions(o.StopGracePeriod))
 
-			newCtr := fmt.Sprintf("%s/%s", o.Spec.Name, stringid.TruncateID(resp.ID))
 			healthErr := fmt.Errorf(
 				"new container '%s' failed to become healthy: %w. "+
 					"It's stopped and available for inspection. View logs with 'uc logs %s'",

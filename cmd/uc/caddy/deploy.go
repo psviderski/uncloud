@@ -267,6 +267,11 @@ func runDeploy(ctx context.Context, uncli *cli.CLI, opts deployOptions) error {
 			return nil
 		}, uncli.ProgressOut(), fmt.Sprintf("Deploying service %s (%s mode)", d.Spec.Name, d.Spec.Mode))
 		if err != nil {
+			if ctx.Err() != nil {
+				fmt.Println()
+				return cli.Cancelled("Caddy deploy interrupted. Some changes may have already been applied. " +
+					"Run 'uc caddy deploy' again to finish the deployment.")
+			}
 			return err
 		}
 	}

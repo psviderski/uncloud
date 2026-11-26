@@ -1,6 +1,7 @@
 package cli
 
-// CancelledError signals an interactive command was aborted by the user at a confirmation prompt.
+// CancelledError signals the user cancelled a command at a confirmation prompt or interrupted it, e.g. with Ctrl+C.
+// Its message explains the outcome to the user, such as whether any changes were made.
 type CancelledError struct {
 	Message string
 }

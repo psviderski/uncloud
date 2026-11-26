@@ -170,6 +170,11 @@ func scale(ctx context.Context, uncli *cli.CLI, opts scaleOptions) error {
 		return nil
 	}, uncli.ProgressOut(), title)
 	if err != nil {
+		if ctx.Err() != nil {
+			fmt.Println()
+			return cli.Cancelled("Scaling interrupted. Some changes may have already been applied. " +
+				"Run 'uc scale' again to finish scaling.")
+		}
 		return err
 	}
 
