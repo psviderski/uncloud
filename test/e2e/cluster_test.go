@@ -470,14 +470,6 @@ func TestClusterLifecycle(t *testing.T) {
 				require.NoError(t, cli.WaitHubTunnel(ctx, m.ID, opts), "machine %s", m.Name)
 			}
 		}
-		inspectTunnel := func(machineID string) (*pb.HubTunnel, error) {
-			stream, err := cli.MachineClient.InspectHubTunnel(
-				client.ProxySingleMachineContext(ctx, machineID), &pb.InspectHubTunnelRequest{})
-			if err != nil {
-				return nil, err
-			}
-			return stream.Recv()
-		}
 
 		_, err = cli.InspectHubConnection(ctx)
 		require.ErrorIs(t, err, api.ErrNotFound)
@@ -514,7 +506,7 @@ func TestClusterLifecycle(t *testing.T) {
 		hub.ForgetMachine("hub-cluster-1", c.Machines[2].ID)
 		hub.Drop(c.Machines[2].ID)
 		assert.Eventually(t, func() bool {
-			tun, err := inspectTunnel(c.Machines[2].ID)
+			tun, err := cli.InspectHubTunnel(ctx, c.Machines[2].ID)
 			return err == nil && tun.State == pb.HubTunnel_CONNECTED && tun.LastError != ""
 		}, 30*time.Second, 100*time.Millisecond, "machine didn't reopen the tunnel")
 
@@ -524,7 +516,7 @@ func TestClusterLifecycle(t *testing.T) {
 
 		waitTunnels(client.WaitHubTunnelOptions{ClusterID: "hub-cluster-1", Close: true})
 		for _, m := range c.Machines {
-			tun, err := inspectTunnel(m.ID)
+			tun, err := cli.InspectHubTunnel(ctx, m.ID)
 			require.NoError(t, err)
 			assert.Equal(t, pb.HubTunnel_INACTIVE, tun.State)
 			assert.Empty(t, tun.ClusterId)

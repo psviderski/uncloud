@@ -22,6 +22,7 @@ the cluster and its resources. It can't change anything in the cluster or read s
 	cmd.AddCommand(
 		NewConnectCommand(),
 		NewDisconnectCommand(),
+		NewStatusCommand(),
 	)
 
 	return cmd

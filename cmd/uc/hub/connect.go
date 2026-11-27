@@ -65,7 +65,7 @@ func connect(ctx context.Context, uncli *cli.CLI, opts connectOptions) error {
 		case codes.AlreadyExists:
 			return fmt.Errorf("%s. Run 'uc hub disconnect' first to connect it again", st.Message())
 		}
-		return fmt.Errorf("connect cluster to Hub at %s: %s", opts.endpoint, st.Message())
+		return fmt.Errorf("connect cluster to Hub at %s: %w", opts.endpoint, err)
 	}
 	fmt.Printf("Cluster connected to Hub at %s (cluster ID: %s).\n", conn.Endpoint, conn.ClusterId)
 

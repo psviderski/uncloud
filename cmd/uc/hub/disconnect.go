@@ -47,7 +47,7 @@ func disconnect(ctx context.Context, uncli *cli.CLI) error {
 		if st.Code() == codes.Unimplemented {
 			return errors.New(st.Message())
 		}
-		return fmt.Errorf("disconnect cluster from Hub: %s", st.Message())
+		return fmt.Errorf("disconnect cluster from Hub: %w", err)
 	}
 	fmt.Printf("Cluster disconnected from Hub at %s (cluster ID: %s).\n", conn.Endpoint, conn.ClusterId)
 

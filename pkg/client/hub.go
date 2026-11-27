@@ -57,9 +57,26 @@ func (cli *Client) InspectHubConnection(ctx context.Context) (*pb.HubConnection,
 	return conn, hubError(err)
 }
 
+// InspectHubTunnel returns the state of the tunnel from the specified machine to Hub.
+func (cli *Client) InspectHubTunnel(ctx context.Context, machineNameOrID string) (*pb.HubTunnel, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	stream, err := cli.MachineClient.InspectHubTunnel(ProxySingleMachineContext(ctx, machineNameOrID),
+		&pb.InspectHubTunnelRequest{})
+	if err != nil {
+		return nil, err
+	}
+
+	t, err := stream.Recv()
+	return t, hubError(err)
+}
+
 // hubError adds upgrade instructions to the message of the Unimplemented error from a machine daemon that doesn't
 // support Hub. The error keeps the Unimplemented code.
 func hubError(err error) error {
+	// TODO: Catch Unimplemented errors at the top level of the uc CLI and format them with the upgrade instructions,
+	//  then remove hubError and the Unimplemented handling in the hub commands.
 	if status.Code(err) == codes.Unimplemented {
 		return status.Errorf(codes.Unimplemented,
 			"machine daemon doesn't support Hub, upgrade it to the latest version: %s (%s)",
