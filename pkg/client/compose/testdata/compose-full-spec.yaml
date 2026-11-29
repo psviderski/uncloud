@@ -40,6 +40,7 @@ services:
     shm_size: 268435456
     privileged: true
     pull_policy: always
+    runtime: runc
     scale: 3
     stop_grace_period: 30s
     sysctls:
