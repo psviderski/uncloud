@@ -81,3 +81,11 @@ jobs:
           # Check if the generated files are up to date.
           git diff --exit-code ||
             (echo "Generated protobuf files are not up to date. Please run 'mise run proto' and commit the changes." && exit 1)
+
+  # Build and publish the nightly release only after all checks pass on main.
+  nightly:
+    needs: [test, check-protobuf]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/nightly-build.yml

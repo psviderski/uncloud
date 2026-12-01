@@ -1,8 +1,7 @@
 name: Nightly Build
 on:
-  push:
-    branches:
-      - main
+  # Called from the Go Tests workflow after the tests pass on main.
+  workflow_call:
 
 permissions:
   contents: write
@@ -14,6 +13,11 @@ jobs:
   nightly:
     # Run on macOS to be able to build the fsevent dependency required by compose on macOS.
     runs-on: macos-latest
+    # Serialie runs so they don't update the nightly release concurrently. An in-progress run isn't cancelled
+    # to avoid leaving the release with partially uploaded assets. A newer pending run replaces an older pending one.
+    concurrency:
+      group: nightly-build
+      cancel-in-progress: false
     steps:
       - name: Checkout code
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -43,12 +47,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Delete existing nightly release
-        run: gh release delete nightly --yes --cleanup-tag || true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Create nightly release
+      # Update the existing nightly release in place instead of recreating it. Publishing a new release notifies all
+      # repository watchers (too noisy for a nightly build), while editing a release or replacing its assets doesn't.
+      - name: Update nightly release
         run: |
           COMMIT=$(git rev-parse --short HEAD)
           DATE=$(date -u '+%Y-%m-%d %H:%M UTC')
@@ -66,11 +67,11 @@ jobs:
           curl -fsS https://get.uncloud.run/install.sh | VERSION=nightly sh
           \`\`\`
 
-          **Initialize a cluster or add a machine:**
+          **Initialise a cluster or add a machine:**
 
           \`\`\`
-          uc machine init --version nightly user@host
-          uc machine add  --version nightly user@host
+          uc machine init user@host --version nightly
+          uc machine add  user@host --version nightly
           \`\`\`
 
           **Upgrade machine daemon:**
@@ -87,12 +88,22 @@ jobs:
           EOF
           )
 
-          gh release create nightly \
-            --title "Nightly Build" \
-            --notes "${RELEASE_NOTES}" \
-            --prerelease \
-            --target ${{ github.sha }} \
-            dist/*.tar.gz dist/checksums.txt
+          # Move the nightly tag to the built commit. Editing a release doesn't move its existing tag.
+          git tag -f nightly ${{ github.sha }}
+          git push -f origin refs/tags/nightly
+
+          if gh release view nightly >/dev/null 2>&1; then
+            # Asset names don't include a version so --clobber replaces the previous nightly assets.
+            gh release upload nightly dist/*.tar.gz dist/checksums.txt --clobber
+            gh release edit nightly --notes "${RELEASE_NOTES}"
+          else
+            gh release create nightly \
+              --title "Nightly build" \
+              --notes "${RELEASE_NOTES}" \
+              --prerelease \
+              --verify-tag \
+              dist/*.tar.gz dist/checksums.txt
+          fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
