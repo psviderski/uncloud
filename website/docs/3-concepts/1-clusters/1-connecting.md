@@ -127,3 +127,37 @@ cluster, but `uc machine init` creates a new one and writes the new cluster cont
 the config when initialising a cluster with `--uncloud-config /dev/null` if you don't want to save it.
 
 :::
+
+## Disable public IP discovery
+
+By default, the daemon queries external services to discover its public IP when you initialise a cluster or prepare a
+machine to join one. For a LAN-only deployment, disable these requests on every machine before running `uc machine init`
+or `uc machine add`.
+
+Set `UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true` in the daemon's environment, or start `uncloudd` with
+`--no-public-ip-discovery`. With systemd, run `sudo systemctl edit uncloud` and add:
+
+```ini
+[Service]
+Environment=UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true
+```
+
+Then apply the setting:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart uncloud
+```
+
+The daemon still discovers local interface addresses for WireGuard. You can select a LAN endpoint explicitly:
+
+```bash
+uc machine init user@192.168.1.10 --no-dns --public-ip none --wg-endpoint 192.168.1.10
+uc machine add user@192.168.1.11 --public-ip none --wg-endpoint 192.168.1.11
+```
+
+`--public-ip none` controls the advertised ingress address. It does not disable external discovery by itself.
+An explicit `--public-ip` address is still honoured when discovery is disabled.
+
+This setting only disables public IP discovery requests. Managed DNS, Hub connections, image downloads, and certificate
+issuance have separate configuration. Use `--no-dns` when initialising a cluster to skip the managed DNS service.
