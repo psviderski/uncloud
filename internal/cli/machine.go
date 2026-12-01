@@ -29,7 +29,7 @@ type RemoteMachine struct {
 
 // installCmd returns a shell command that decodes the base64-encoded install script and pipes it
 // into bash, optionally via sudo and with UNCLOUD_* environment variables set.
-func installCmd(scriptBase64, user, version string) string {
+func installCmd(scriptBase64, user, version string, disablePublicIPDiscovery bool) string {
 	sudoPrefix := ""
 	var env []string
 
@@ -42,6 +42,10 @@ func installCmd(scriptBase64, user, version string) string {
 		env = append(env, "UNCLOUD_VERSION="+sshexec.Quote(version))
 	}
 
+	if disablePublicIPDiscovery {
+		env = append(env, "UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true")
+	}
+
 	envPrefix := ""
 	if len(env) > 0 {
 		envPrefix = strings.Join(env, " ") + " "
@@ -52,7 +56,7 @@ func installCmd(scriptBase64, user, version string) string {
 
 // provisionMachine provisions the remote machine by running the Uncloud install script embedded in the uc CLI.
 // If version is specified, it will be passed to the install script as UNCLOUD_VERSION environment variable.
-func provisionMachine(ctx context.Context, exec sshexec.Executor, version string) error {
+func provisionMachine(ctx context.Context, exec sshexec.Executor, version string, disablePublicIPDiscovery bool) error {
 	user, err := exec.Run(ctx, "whoami")
 	if err != nil {
 		return fmt.Errorf("run whoami: %w", err)
@@ -90,9 +94,29 @@ func provisionMachine(ctx context.Context, exec sshexec.Executor, version string
 	}
 
 	scriptBase64 := base64.StdEncoding.EncodeToString([]byte(scripts.InstallScript))
-	cmd := sshexec.QuoteCommand("bash", "-c", "set -o pipefail; "+installCmd(scriptBase64, user, version))
+	cmd := sshexec.QuoteCommand("bash", "-c", "set -o pipefail; "+installCmd(scriptBase64, user, version, disablePublicIPDiscovery))
 	if err = exec.Stream(ctx, cmd, os.Stdout, os.Stderr); err != nil {
 		return fmt.Errorf("run install script: %w", err)
+	}
+	return nil
+}
+
+// disableRemotePublicIPDiscovery configures an already installed daemon before any API requests.
+func disableRemotePublicIPDiscovery(ctx context.Context, exec sshexec.Executor) error {
+	user, err := exec.Run(ctx, "whoami")
+	if err != nil {
+		return fmt.Errorf("run whoami: %w", err)
+	}
+	cmd := sshexec.QuoteCommand("bash", "-c", `set -eu
+mkdir -p /etc/systemd/system/uncloud.service.d
+printf '[Service]\nEnvironment=UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true\n' > /etc/systemd/system/uncloud.service.d/public-ip-discovery.conf
+systemctl daemon-reload
+systemctl restart uncloud.service`)
+	if user != rootUser {
+		cmd = "sudo " + cmd
+	}
+	if err := exec.Stream(ctx, cmd, os.Stdout, os.Stderr); err != nil {
+		return fmt.Errorf("disable remote public IP discovery: %w", err)
 	}
 	return nil
 }

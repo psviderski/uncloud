@@ -131,8 +131,20 @@ the config when initialising a cluster with `--uncloud-config /dev/null` if you 
 ## Disable public IP discovery
 
 By default, the daemon queries external services to discover its public IP when you initialise a cluster or prepare a
-machine to join one. For a LAN-only deployment, disable these requests on every machine before running `uc machine init`
-or `uc machine add`.
+machine to join one. For a LAN-only deployment, pass `--no-public-ip-discovery` when you initialise the cluster or add a
+machine:
+
+```bash
+uc machine init user@192.168.1.10 --no-public-ip-discovery --no-dns --no-caddy --public-ip none --wg-endpoint 192.168.1.10
+uc machine add user@192.168.1.11 --no-public-ip-discovery --no-caddy --public-ip none --wg-endpoint 192.168.1.11
+```
+
+The installer saves the setting in a systemd drop-in before starting the daemon. The setting persists across restarts
+and upgrades. With `--no-install`, the CLI configures and restarts the existing daemon before initialisation. This requires
+root or sudo access and cannot undo requests from earlier runs. The remote daemon must support
+`UNCLOUD_NO_PUBLIC_IP_DISCOVERY`.
+
+You can also configure the daemon directly.
 
 Set `UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true` in the daemon's environment, or start `uncloudd` with
 `--no-public-ip-discovery`. With systemd, run `sudo systemctl edit uncloud` and add:
@@ -149,12 +161,8 @@ sudo systemctl daemon-reload
 sudo systemctl restart uncloud
 ```
 
-The daemon still discovers local interface addresses for WireGuard. You can select a LAN endpoint explicitly:
-
-```bash
-uc machine init user@192.168.1.10 --no-dns --public-ip none --wg-endpoint 192.168.1.10
-uc machine add user@192.168.1.11 --public-ip none --wg-endpoint 192.168.1.11
-```
+The daemon still discovers local interface addresses for WireGuard. Use `--wg-endpoint` to select a LAN endpoint
+explicitly, as shown above.
 
 `--public-ip none` controls the advertised ingress address. It does not disable external discovery by itself.
 An explicit `--public-ip` address is still honoured when discovery is disabled.

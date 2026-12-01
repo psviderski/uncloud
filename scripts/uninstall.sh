@@ -66,6 +66,7 @@ systemctl disable uncloud-corrosion.service || log "uncloud-corrosion.service al
 log "✓ Systemd services stopped."
 
 log "⏳ Removing systemd service files..."
+rm -fv "${INSTALL_SYSTEMD_DIR}/uncloud.service.d/public-ip-discovery.conf"
 rm -fv "${INSTALL_SYSTEMD_DIR}/uncloud.service"
 rm -fv "${INSTALL_SYSTEMD_DIR}/uncloud.socket"
 # TODO: remove uncloud-corrosion.service handling in 0.22 once pre-0.20 systemd installs are gone.

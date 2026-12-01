@@ -21,16 +21,17 @@ import (
 )
 
 type addOptions struct {
-	name        string
-	noCaddy     bool
-	noInstall   bool
-	publicIP    string
-	sshKey      string
-	version     string
-	wgEndpoints []string
-	wgPort      int
-	wgMTU       int
-	yes         bool
+	name                string
+	noCaddy             bool
+	noInstall           bool
+	noPublicIPDiscovery bool
+	publicIP            string
+	sshKey              string
+	version             string
+	wgEndpoints         []string
+	wgPort              int
+	wgMTU               int
+	yes                 bool
 }
 
 func NewAddCommand() *cobra.Command {
@@ -87,6 +88,10 @@ Connection methods:
 		&opts.noInstall, "no-install", false,
 		"Skip installation of Docker and the Uncloud daemon on the machine. "+
 			"Assumes they're already installed and running.",
+	)
+	cmd.Flags().BoolVar(
+		&opts.noPublicIPDiscovery, "no-public-ip-discovery", false,
+		"Disable external public IP discovery before initialisation. With --no-install, configure and restart the existing daemon (requires root or sudo).",
 	)
 	cmd.Flags().StringVar(
 		&opts.publicIP, "public-ip", "auto",
@@ -149,14 +154,15 @@ func add(ctx context.Context, uncli *cli.CLI, remoteMachine *cli.RemoteMachine, 
 			opts.wgMTU, network.MinWireGuardMTU)
 	}
 	addOpts := cli.AddMachineOptions{
-		MachineName:   opts.name,
-		PublicIP:      publicIP,
-		RemoteMachine: remoteMachine,
-		SkipInstall:   opts.noInstall,
-		Version:       opts.version,
-		WireguardMTU:  opts.wgMTU,
-		WireguardPort: opts.wgPort,
-		AutoConfirm:   opts.yes,
+		MachineName:              opts.name,
+		PublicIP:                 publicIP,
+		RemoteMachine:            remoteMachine,
+		SkipInstall:              opts.noInstall,
+		DisablePublicIPDiscovery: opts.noPublicIPDiscovery,
+		Version:                  opts.version,
+		WireguardMTU:             opts.wgMTU,
+		WireguardPort:            opts.wgPort,
+		AutoConfirm:              opts.yes,
 	}
 	if len(opts.wgEndpoints) > 0 {
 		expanded := cli.ExpandCommaSeparatedValues(opts.wgEndpoints)
