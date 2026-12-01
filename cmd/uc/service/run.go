@@ -38,6 +38,7 @@ type runOptions struct {
 	publish           []string
 	pull              string
 	replicas          uint
+	runtime           string
 	ulimits           []string
 	user              string
 	volumes           []string
@@ -122,6 +123,9 @@ func NewRunCommand(groupID string) *cobra.Command {
 			api.PullPolicyAlways, api.PullPolicyMissing, api.PullPolicyNever))
 	cmd.Flags().UintVar(&opts.replicas, "replicas", 1,
 		"Number of containers to run for the service. Only valid for a replicated service.")
+	cmd.Flags().StringVar(&opts.runtime, "runtime", "",
+		"OCI runtime to use for service containers, for example 'runc' or 'nvidia'. The runtime must be installed\n"+
+			"on the target machines. (default is the Docker daemon's default runtime)")
 	cmd.Flags().StringVarP(&opts.user, "user", "u", "",
 		"User name or UID and optionally group name or GID used for running the command inside service containers.\n"+
 			"Format: USER[:GROUP] or UID[:GID]. If not specified, the user is set to the default user of the image.")
@@ -267,6 +271,7 @@ func prepareServiceSpec(opts runOptions) (api.ServiceSpec, error) {
 				SharedMemory:      opts.shmSize.Value(),
 				Ulimits:           ulimits,
 			},
+			Runtime:      opts.runtime,
 			User:         opts.user,
 			VolumeMounts: mounts,
 		},

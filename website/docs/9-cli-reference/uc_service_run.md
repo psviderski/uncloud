@@ -41,6 +41,8 @@ uc service run IMAGE [COMMAND...] [flags]
                                                                             contained in the prefix 192.168.76.0/24
       --pull string                   Pull image from the registry before running service containers ('always', 'missing', 'never'). (default "missing")
       --replicas uint                 Number of containers to run for the service. Only valid for a replicated service. (default 1)
+      --runtime string                OCI runtime to use for service containers, for example 'runc' or 'nvidia'. The runtime must be installed
+                                      on the target machines. (default is the Docker daemon's default runtime)
       --shm-size bytes                Maximum amount of shared memory (mounted at /dev/shm) a service container can use. Value is a positive integer
                                       with optional unit suffix (b, k, m, g). Default unit is bytes if no suffix specified.
                                       Examples: 1073741824, 1024m, 1g (all equal 1 gibibyte)

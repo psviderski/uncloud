@@ -75,6 +75,51 @@ func TestComposeDeployment(t *testing.T) {
 		assertServiceMatchesSpec(t, svc, expectedSpec)
 	})
 
+	t.Run("container runtime", func(t *testing.T) {
+		t.Parallel()
+
+		name := "test-compose-runtime"
+		t.Cleanup(func() {
+			removeServices(t, cli, name)
+		})
+
+		project, err := compose.LoadProject(ctx, []string{"fixtures/compose-runtime.yaml"})
+		require.NoError(t, err)
+
+		deployment, err := compose.NewDeployment(ctx, cli, project)
+		require.NoError(t, err)
+		require.NoError(t, deployment.Run(ctx))
+
+		svc, err := cli.InspectService(ctx, name)
+		require.NoError(t, err)
+
+		expectedSpec := api.ServiceSpec{
+			Name: name,
+			Mode: api.ServiceModeReplicated,
+			Container: api.ContainerSpec{
+				Image:   "portainer/pause:3.9",
+				Runtime: "io.containerd.runc.v2",
+			},
+			Replicas: 1,
+		}
+		assertServiceMatchesSpec(t, svc, expectedSpec)
+
+		// An unknown runtime must reach Docker and fail, proving the value isn't dropped.
+		_, err = cli.RunService(ctx, api.ServiceSpec{
+			Name: "test-compose-runtime-invalid",
+			Mode: api.ServiceModeReplicated,
+			Container: api.ContainerSpec{
+				Image:   "portainer/pause:3.9",
+				Runtime: "no-such-runtime",
+			},
+		})
+		t.Cleanup(func() {
+			removeServices(t, cli, "test-compose-runtime-invalid")
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "no-such-runtime")
+	})
+
 	t.Run("multi-service deployment with redeploy and recreate", func(t *testing.T) {
 		t.Parallel()
 

@@ -1,0 +1,5 @@
+services:
+  test-compose-runtime:
+    image: portainer/pause:3.9
+    # Not the daemon default name 'runc', so the test can tell it was passed through.
+    runtime: io.containerd.runc.v2

@@ -59,6 +59,7 @@ func ServiceSpecFromCompose(project *types.Project, serviceName string) (api.Ser
 			Privileged:  service.Privileged,
 			PullPolicy:  pullPolicy,
 			Resources:   resourcesFromCompose(service),
+			Runtime:     service.Runtime,
 			Sysctls:     service.Sysctls,
 			User:        service.User,
 		},

@@ -309,6 +309,9 @@ type ContainerSpec struct {
 	PullPolicy string
 	// Resource allocation for the container.
 	Resources ContainerResources
+	// Runtime is the OCI runtime used to run the container, such as runc or nvidia.
+	// The runtime must be installed on the machine. Empty means the Docker daemon default.
+	Runtime string `json:",omitempty"`
 	// StopGracePeriod is how long to wait after SIGTERM before sending SIGKILL when stopping the container.
 	// Default is 10 seconds if not specified.
 	StopGracePeriod *time.Duration `json:",omitempty"`

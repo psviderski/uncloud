@@ -88,6 +88,7 @@ func TestPrepareServiceSpec(t *testing.T) {
 		opts.pull = api.PullPolicyAlways
 		opts.publish = []string{"app.example.com:8080/https", "53:5353/udp@host"}
 		opts.replicas = 3
+		opts.runtime = "nvidia"
 		opts.ulimits = []string{"nofile=1024:2048", "nproc=65535"}
 		opts.user = "1000:1000"
 		opts.volumes = []string{"data:/var/lib/data:ro"}
@@ -117,7 +118,8 @@ func TestPrepareServiceSpec(t *testing.T) {
 						"nproc":  {Soft: 65535, Hard: 65535},
 					},
 				},
-				User: "1000:1000",
+				Runtime: "nvidia",
+				User:    "1000:1000",
 				VolumeMounts: []api.VolumeMount{
 					{VolumeName: "data", ContainerPath: "/var/lib/data", ReadOnly: true},
 				},
