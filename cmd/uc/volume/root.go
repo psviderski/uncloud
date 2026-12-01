@@ -6,8 +6,9 @@ import (
 
 func NewRootCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "volume",
-		Short: "Manage volumes in the cluster.",
+		Use:     "volume",
+		Aliases: []string{"vol", "v"},
+		Short:   "Manage volumes in the cluster.",
 	}
 	cmd.AddCommand(
 		NewCreateCommand(),

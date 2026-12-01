@@ -6,8 +6,9 @@ import (
 
 func NewRootCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "image",
-		Short: "Manage images on machines in the cluster.",
+		Use:     "image",
+		Aliases: []string{"img", "i"},
+		Short:   "Manage images on machines in the cluster.",
 	}
 
 	cmd.AddCommand(
