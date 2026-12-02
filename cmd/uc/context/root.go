@@ -10,12 +10,13 @@ import (
 
 func NewRootCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "ctx",
+		Use:     "ctx [CONTEXT]",
+		Args:    cobra.MaximumNArgs(1),
 		Aliases: []string{"context"},
 		Short:   "Switch between different cluster contexts. Contains subcommands to manage contexts.",
 		Long: `Switch between different cluster contexts.
 
-A single argument that is not a subcommand, switch to the context with that name, with arguments you
+A single argument that is not a subcommand, switch to the context with that name, without arguments you
 can select a context interactively.`,
 		Example: `  # Interactively pick a context.
   uc ctx

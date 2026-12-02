@@ -6,11 +6,11 @@ Switch between different cluster contexts. Contains subcommands to manage contex
 
 Switch between different cluster contexts.
 
-A single argument that is not a subcommand, switch to the context with that name, with arguments you
+A single argument that is not a subcommand, switch to the context with that name, without arguments you
 can select a context interactively.
 
 ```
-uc ctx [flags]
+uc ctx [CONTEXT] [flags]
 ```
 
 ## Examples
