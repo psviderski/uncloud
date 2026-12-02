@@ -167,9 +167,11 @@ func (cli *CLI) ConnectClusterWithOptions(ctx context.Context, opts ConnectOptio
 }
 
 type InitClusterOptions struct {
-	Context            string
-	MachineName        string
-	Network            netip.Prefix
+	Context     string
+	MachineName string
+	Network     netip.Prefix
+	// Network6 is the optional IPv6 network to enable IPv6 for the cluster. The zero value means IPv4-only.
+	Network6           netip.Prefix
 	PublicIP           *netip.Addr
 	RemoteMachine      *RemoteMachine
 	SkipInstall        bool
@@ -240,6 +242,9 @@ func (cli *CLI) initRemoteMachine(ctx context.Context, opts InitClusterOptions) 
 		WireguardEndpoints: opts.WireguardEndpoints,
 		WireguardMtu:       int32(opts.WireguardMTU),
 		WireguardPort:      int32(opts.WireguardPort),
+	}
+	if opts.Network6.IsValid() {
+		req.Network6 = pb.NewIPPrefix(opts.Network6)
 	}
 	if opts.PublicIP != nil {
 		if opts.PublicIP.IsValid() {

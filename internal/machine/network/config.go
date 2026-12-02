@@ -13,6 +13,10 @@ type Config struct {
 	// Subnet is the IPv4 address range allocated to the machine. The machine's IP address is the first address
 	// in the subnet. Other IP addresses are allocated to containers running on the machine.
 	Subnet netip.Prefix
+	// Subnet6 is the optional IPv6 address range allocated to the machine when IPv6 is enabled for the cluster.
+	// Containers running on the machine get an address from it in addition to their IPv4 address from Subnet.
+	// The zero value means IPv6 is not enabled for containers on this machine.
+	Subnet6 netip.Prefix
 	// ManagementIP is the IPv6 address assigned to the machine within the WireGuard network. This address is used
 	// for cluster management traffic, such as gRPC communication with the machine API server and Corrosion gossip.
 	ManagementIP netip.Addr
@@ -29,6 +33,8 @@ type Config struct {
 
 type PeerConfig struct {
 	Subnet *netip.Prefix `json:",omitempty"`
+	// Subnet6 is the optional IPv6 address range allocated to the peer for its containers.
+	Subnet6 *netip.Prefix `json:",omitempty"`
 	// ManagementIP is the IPv6 address assigned to the peer within the WireGuard network. This address is used
 	// for cluster management traffic, such as gRPC communication with the machine API server and Corrosion gossip.
 	ManagementIP netip.Addr
@@ -41,6 +47,11 @@ type PeerConfig struct {
 func (c Config) IsConfigured() bool {
 	return c.Subnet != (netip.Prefix{}) && c.ManagementIP != (netip.Addr{}) &&
 		c.PrivateKey != nil && c.PublicKey != nil
+}
+
+// HasIPv6 returns true if an IPv6 subnet is allocated to the machine for its containers.
+func (c Config) HasIPv6() bool {
+	return c.Subnet6.IsValid()
 }
 
 // EffectiveWireGuardPort returns the WireGuard listen port for this config. If WireGuardPort is not set (zero),
@@ -86,6 +97,9 @@ func (c Config) toDeviceConfig(currentPeers []wgtypes.Peer) (wgtypes.Config, err
 		if peerConfig.Subnet != nil {
 			allowedIPs = append(allowedIPs, prefixToIPNet(*peerConfig.Subnet))
 		}
+		if peerConfig.Subnet6 != nil {
+			allowedIPs = append(allowedIPs, prefixToIPNet(*peerConfig.Subnet6))
+		}
 		wgPeerConfigs[i] = wgtypes.PeerConfig{
 			PublicKey:                   peerPublicKey,
 			ReplaceAllowedIPs:           true,
@@ -128,6 +142,9 @@ func (p *PeerConfig) prefixes() ([]netip.Prefix, error) {
 	prefixes := []netip.Prefix{managePrefix}
 	if p.Subnet != nil {
 		prefixes = append(prefixes, *p.Subnet)
+	}
+	if p.Subnet6 != nil {
+		prefixes = append(prefixes, *p.Subnet6)
 	}
 	return prefixes, nil
 }
