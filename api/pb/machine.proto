@@ -76,6 +76,8 @@ message NetworkConfig {
   IP management_ip = 2;
   repeated IPPort endpoints = 3;
   bytes public_key = 4;
+  // Optional IPv6 subnet allocated to the machine for its containers. Only set if IPv6 is enabled for the cluster.
+  IPPrefix subnet6 = 5;
 }
 
 message UpdateMachineRequest {
@@ -111,6 +113,9 @@ message InitClusterRequest {
   int32 wireguard_port = 6;
   // MTU of the WireGuard interface on this machine. The daemon auto-detects the optimal MTU if 0 or not set.
   int32 wireguard_mtu = 7;
+  // Optional IPv6 network to allocate machine subnets (/64) for containers from. IPv6 is disabled for the cluster
+  // if not set.
+  IPPrefix network6 = 8;
 }
 
 message InitClusterResponse {

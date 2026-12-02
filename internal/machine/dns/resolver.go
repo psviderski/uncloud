@@ -19,10 +19,12 @@ import (
 // to their IP addresses.
 type ClusterResolver struct {
 	store *store.Store
-	// serviceIPs maps service names to container IPs.
+	// serviceIPs maps service names to container IPs. Containers have an IPv4 address and additionally an IPv6
+	// address if IPv6 is enabled for the cluster.
 	serviceIPs map[string][]netip.Addr
-	// machineIPs maps machine IDs and names to their IP.
-	machineIPs map[string]netip.Addr
+	// machineIPs maps machine IDs and names to their IPs: the IPv4 address and additionally the IPv6 address
+	// if the machine has an IPv6 subnet.
+	machineIPs map[string][]netip.Addr
 	// mu protects the serviceIPs and machineIPs map.
 	mu sync.RWMutex
 	// lastUpdate tracks when records were last updated.
@@ -117,13 +119,19 @@ func (r *ClusterResolver) updateServiceIPs(containers []store.ContainerRecord) {
 			continue
 		}
 
-		newServiceIPs[ctr.ServiceName()] = append(newServiceIPs[ctr.ServiceName()], ip)
+		ips := []netip.Addr{ip}
+		// The container also has an IPv6 address if IPv6 is enabled on the uncloud Docker network of its machine.
+		if ip6 := ctr.UncloudNetworkIPv6(); ip6.IsValid() {
+			ips = append(ips, ip6)
+		}
+
+		newServiceIPs[ctr.ServiceName()] = append(newServiceIPs[ctr.ServiceName()], ips...)
 		// Also add the service ID as a valid lookup.
-		newServiceIPs[ctr.ServiceID()] = append(newServiceIPs[ctr.ServiceID()], ip)
+		newServiceIPs[ctr.ServiceID()] = append(newServiceIPs[ctr.ServiceID()], ips...)
 
 		// Add <machine-id>.m.<service-name> as a lookup
 		serviceNameWithMachineID := record.MachineID + ".m." + ctr.ServiceName()
-		newServiceIPs[serviceNameWithMachineID] = append(newServiceIPs[serviceNameWithMachineID], ip)
+		newServiceIPs[serviceNameWithMachineID] = append(newServiceIPs[serviceNameWithMachineID], ips...)
 
 		containersCount++
 	}
@@ -146,16 +154,22 @@ func (r *ClusterResolver) updateServiceIPs(containers []store.ContainerRecord) {
 }
 
 func (r *ClusterResolver) updateMachineIPs(machines []*pb.MachineInfo) {
-	newMachineIPs := make(map[string]netip.Addr, len(machines))
+	newMachineIPs := make(map[string][]netip.Addr, len(machines))
 
 	for _, machine := range machines {
 		subnet, err := machine.Network.Subnet.ToPrefix()
 		if err != nil {
 			continue
 		}
-		addr := network.MachineIP(subnet)
-		newMachineIPs[machine.Name+".m"] = addr
-		newMachineIPs[machine.Id+".m"] = addr
+		addrs := []netip.Addr{network.MachineIP(subnet)}
+		// The machine IPv6 address is the first address in its IPv6 subnet (if allocated), same as for IPv4.
+		if machine.Network.Subnet6 != nil {
+			if subnet6, err := machine.Network.Subnet6.ToPrefix(); err == nil {
+				addrs = append(addrs, network.MachineIP(subnet6))
+			}
+		}
+		newMachineIPs[machine.Name+".m"] = addrs
+		newMachineIPs[machine.Id+".m"] = addrs
 	}
 	r.mu.Lock()
 	r.machineIPs = newMachineIPs
@@ -175,18 +189,20 @@ func (r *ClusterResolver) Resolve(name string) []netip.Addr {
 		return slices.Clone(ips)
 	}
 
-	ip, ok := r.machineIPs[name]
+	machineIPs, ok := r.machineIPs[name]
 	if ok {
-		return slices.Clone([]netip.Addr{ip})
+		return slices.Clone(machineIPs)
 	}
 
 	if name == "m" { // all machines subdomain
 		// collect all unique IP address
-		uniq := map[string]netip.Addr{}
-		for _, addr := range r.machineIPs {
-			uniq[addr.String()] = addr
+		uniq := map[netip.Addr]struct{}{}
+		for _, addrs := range r.machineIPs {
+			for _, addr := range addrs {
+				uniq[addr] = struct{}{}
+			}
 		}
-		return slices.Clone(slices.Collect(maps.Values(uniq)))
+		return slices.Collect(maps.Keys(uniq))
 	}
 
 	return nil
