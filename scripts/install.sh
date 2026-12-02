@@ -21,7 +21,6 @@ UNCLOUD_USER="uncloud"
 # Add the specified Linux user to group $UNCLOUD_USER to allow the user to run uncloud commands without sudo.
 UNCLOUD_GROUP_ADD_USER=${UNCLOUD_GROUP_ADD_USER:-}
 UNCLOUD_DATA_DIR=${UNCLOUD_DATA_DIR:-/var/lib/uncloud}
-UNCLOUD_NO_PUBLIC_IP_DISCOVERY=${UNCLOUD_NO_PUBLIC_IP_DISCOVERY:-false}
 
 DOCKER_ALREADY_INSTALLED=false
 CONTAINERD_IMAGE_STORE_ENABLED=false
@@ -328,15 +327,6 @@ RestrictNamespaces=true
 WantedBy=multi-user.target
 EOF
     log "✓ Systemd unit file created: ${uncloud_service_path}"
-
-    # Persist the setting before the daemon starts, including on subsequent upgrades.
-    if [[ "${UNCLOUD_NO_PUBLIC_IP_DISCOVERY}" == "true" ]]; then
-        mkdir -p "${INSTALL_SYSTEMD_DIR}/uncloud.service.d"
-        cat > "${INSTALL_SYSTEMD_DIR}/uncloud.service.d/public-ip-discovery.conf" << EOF
-[Service]
-Environment=UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true
-EOF
-    fi
 
     if [[ "${INSTALL_ONLY}" != "true" ]]; then
         # Reload systemd to recognize the new or updated unit file.

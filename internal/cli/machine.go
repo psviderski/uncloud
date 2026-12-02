@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/cenkalti/backoff/v4"
 	"github.com/psviderski/uncloud/api/pb"
 	"github.com/psviderski/uncloud/internal/cli/tui"
+	"github.com/psviderski/uncloud/internal/machine"
 	"github.com/psviderski/uncloud/internal/sshexec"
 	"github.com/psviderski/uncloud/scripts"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -29,7 +31,7 @@ type RemoteMachine struct {
 
 // installCmd returns a shell command that decodes the base64-encoded install script and pipes it
 // into bash, optionally via sudo and with UNCLOUD_* environment variables set.
-func installCmd(scriptBase64, user, version string, disablePublicIPDiscovery bool) string {
+func installCmd(scriptBase64, user, version string) string {
 	sudoPrefix := ""
 	var env []string
 
@@ -42,10 +44,6 @@ func installCmd(scriptBase64, user, version string, disablePublicIPDiscovery boo
 		env = append(env, "UNCLOUD_VERSION="+sshexec.Quote(version))
 	}
 
-	if disablePublicIPDiscovery {
-		env = append(env, "UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true")
-	}
-
 	envPrefix := ""
 	if len(env) > 0 {
 		envPrefix = strings.Join(env, " ") + " "
@@ -56,7 +54,7 @@ func installCmd(scriptBase64, user, version string, disablePublicIPDiscovery boo
 
 // provisionMachine provisions the remote machine by running the Uncloud install script embedded in the uc CLI.
 // If version is specified, it will be passed to the install script as UNCLOUD_VERSION environment variable.
-func provisionMachine(ctx context.Context, exec sshexec.Executor, version string, disablePublicIPDiscovery bool) error {
+func provisionMachine(ctx context.Context, exec sshexec.Executor, version string) error {
 	user, err := exec.Run(ctx, "whoami")
 	if err != nil {
 		return fmt.Errorf("run whoami: %w", err)
@@ -94,29 +92,9 @@ func provisionMachine(ctx context.Context, exec sshexec.Executor, version string
 	}
 
 	scriptBase64 := base64.StdEncoding.EncodeToString([]byte(scripts.InstallScript))
-	cmd := sshexec.QuoteCommand("bash", "-c", "set -o pipefail; "+installCmd(scriptBase64, user, version, disablePublicIPDiscovery))
+	cmd := sshexec.QuoteCommand("bash", "-c", "set -o pipefail; "+installCmd(scriptBase64, user, version))
 	if err = exec.Stream(ctx, cmd, os.Stdout, os.Stderr); err != nil {
 		return fmt.Errorf("run install script: %w", err)
-	}
-	return nil
-}
-
-// disableRemotePublicIPDiscovery configures an already installed daemon before any API requests.
-func disableRemotePublicIPDiscovery(ctx context.Context, exec sshexec.Executor) error {
-	user, err := exec.Run(ctx, "whoami")
-	if err != nil {
-		return fmt.Errorf("run whoami: %w", err)
-	}
-	cmd := sshexec.QuoteCommand("bash", "-c", `set -eu
-mkdir -p /etc/systemd/system/uncloud.service.d
-printf '[Service]\nEnvironment=UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true\n' > /etc/systemd/system/uncloud.service.d/public-ip-discovery.conf
-systemctl daemon-reload
-systemctl restart uncloud.service`)
-	if user != rootUser {
-		cmd = "sudo " + cmd
-	}
-	if err := exec.Stream(ctx, cmd, os.Stdout, os.Stderr); err != nil {
-		return fmt.Errorf("disable remote public IP discovery: %w", err)
 	}
 	return nil
 }
@@ -174,4 +152,29 @@ func waitMachineReady(ctx context.Context, machineClient pb.MachineClient, timeo
 		return nil
 	}
 	return backoff.Retry(inspect, boff)
+}
+
+// getAddMachineToken avoids the Token RPC's public IP discovery when all addresses are explicit.
+func getAddMachineToken(ctx context.Context, machineClient pb.MachineClient, opts AddMachineOptions) (machine.Token, error) {
+	if len(opts.WireguardEndpoints) > 0 && (opts.PublicIP == nil || opts.PublicIP.IsValid()) {
+		// Inspect again after any reset so the public key belongs to the current machine state.
+		resp, err := machineClient.InspectMachine(ctx, &emptypb.Empty{})
+		if err != nil {
+			return machine.Token{}, fmt.Errorf("inspect remote machine: %w", err)
+		}
+		if len(resp.GetMachines()) != 1 || len(resp.Machines[0].GetMachine().GetNetwork().GetPublicKey()) == 0 {
+			return machine.Token{}, fmt.Errorf("remote machine inspection did not return a public key")
+		}
+		return machine.NewToken(resp.Machines[0].Machine.Network.PublicKey, netip.Addr{}, nil), nil
+	}
+
+	resp, err := machineClient.Token(ctx, &emptypb.Empty{})
+	if err != nil {
+		return machine.Token{}, fmt.Errorf("get remote machine token: %w", err)
+	}
+	token, err := machine.ParseToken(resp.Token)
+	if err != nil {
+		return machine.Token{}, fmt.Errorf("parse remote machine token: %w", err)
+	}
+	return token, nil
 }

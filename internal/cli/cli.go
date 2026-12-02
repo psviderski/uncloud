@@ -10,7 +10,6 @@ import (
 	"github.com/docker/cli/cli/streams"
 	"github.com/psviderski/uncloud/api/pb"
 	"github.com/psviderski/uncloud/internal/cli/config"
-	"github.com/psviderski/uncloud/internal/machine"
 	"github.com/psviderski/uncloud/internal/machine/cluster"
 	"github.com/psviderski/uncloud/internal/machine/network"
 	"github.com/psviderski/uncloud/internal/sshexec"
@@ -167,18 +166,17 @@ func (cli *CLI) ConnectClusterWithOptions(ctx context.Context, opts ConnectOptio
 }
 
 type InitClusterOptions struct {
-	Context                  string
-	MachineName              string
-	Network                  netip.Prefix
-	PublicIP                 *netip.Addr
-	RemoteMachine            *RemoteMachine
-	SkipInstall              bool
-	DisablePublicIPDiscovery bool
-	Version                  string
-	AutoConfirm              bool
-	WireguardEndpoints       []*pb.IPPort
-	WireguardMTU             int
-	WireguardPort            int
+	Context            string
+	MachineName        string
+	Network            netip.Prefix
+	PublicIP           *netip.Addr
+	RemoteMachine      *RemoteMachine
+	SkipInstall        bool
+	Version            string
+	AutoConfirm        bool
+	WireguardEndpoints []*pb.IPPort
+	WireguardMTU       int
+	WireguardPort      int
 }
 
 // InitCluster initialises a new cluster on a remote machine and returns a client to interact with the cluster.
@@ -197,7 +195,7 @@ func (cli *CLI) initRemoteMachine(ctx context.Context, opts InitClusterOptions) 
 		return nil, err
 	}
 
-	machineClient, err := provisionOrConnectRemoteMachine(ctx, opts.RemoteMachine, opts.SkipInstall, opts.Version, opts.DisablePublicIPDiscovery)
+	machineClient, err := provisionOrConnectRemoteMachine(ctx, opts.RemoteMachine, opts.SkipInstall, opts.Version)
 	if err != nil {
 		return nil, err
 	}
@@ -317,16 +315,15 @@ func (cli *CLI) newContextName(name string) (string, error) {
 }
 
 type AddMachineOptions struct {
-	MachineName              string
-	PublicIP                 *netip.Addr
-	RemoteMachine            *RemoteMachine
-	SkipInstall              bool
-	DisablePublicIPDiscovery bool
-	Version                  string
-	AutoConfirm              bool
-	WireguardEndpoints       []*pb.IPPort
-	WireguardMTU             int
-	WireguardPort            int
+	MachineName        string
+	PublicIP           *netip.Addr
+	RemoteMachine      *RemoteMachine
+	SkipInstall        bool
+	Version            string
+	AutoConfirm        bool
+	WireguardEndpoints []*pb.IPPort
+	WireguardMTU       int
+	WireguardPort      int
 }
 
 // AddMachine provisions a remote machine and adds it to the cluster. It returns a cluster client and a machine client.
@@ -345,7 +342,7 @@ func (cli *CLI) AddMachine(ctx context.Context, opts AddMachineOptions) (_ *clie
 		}
 	}()
 
-	machineClient, err := provisionOrConnectRemoteMachine(ctx, opts.RemoteMachine, opts.SkipInstall, opts.Version, opts.DisablePublicIPDiscovery)
+	machineClient, err := provisionOrConnectRemoteMachine(ctx, opts.RemoteMachine, opts.SkipInstall, opts.Version)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -397,13 +394,9 @@ func (cli *CLI) AddMachine(ctx context.Context, opts AddMachineOptions) (_ *clie
 		return nil, nil, fmt.Errorf("machine prerequisites not satisfied: %s", checkResp.Error)
 	}
 
-	tokenResp, err := machineClient.Token(ctx, &emptypb.Empty{})
+	token, err := getAddMachineToken(ctx, machineClient.MachineClient, opts)
 	if err != nil {
-		return nil, nil, fmt.Errorf("get remote machine token: %w", err)
-	}
-	token, err := machine.ParseToken(tokenResp.Token)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parse remote machine token: %w", err)
+		return nil, nil, err
 	}
 
 	// Register the machine in the cluster using its public key and WireGuard endpoints from the token,
@@ -528,12 +521,11 @@ func (cli *CLI) AddMachine(ctx context.Context, opts AddMachineOptions) (_ *clie
 // returns a machine API client to interact with the machine. The client should be closed after use by the caller.
 // The version parameter specifies the version of the Uncloud daemon to install. If empty, the latest version is used.
 // If skipInstall is true, the installation step is skipped, and it is assumed that the Uncloud daemon and dependencies
-// are already installed and running. If disablePublicIPDiscovery is true, a persistent systemd drop-in is written
-// before startup. With skipInstall, the existing daemon is configured and restarted before connecting to its API.
+// are already installed and running.
 // The remoteMachine.SSHKeyPath could be updated to the default SSH key path if it is not set and the SSH agent
 // authentication fails.
 func provisionOrConnectRemoteMachine(
-	ctx context.Context, remoteMachine *RemoteMachine, skipInstall bool, version string, disablePublicIPDiscovery bool,
+	ctx context.Context, remoteMachine *RemoteMachine, skipInstall bool, version string,
 ) (*client.Client, error) {
 	// Use Go's built-in SSH library.
 	if remoteMachine.UseSSHGo {
@@ -557,12 +549,8 @@ func provisionOrConnectRemoteMachine(
 		if !skipInstall {
 			// Provision the remote machine by installing the Uncloud daemon and dependencies over SSH.
 			exec := sshexec.NewRemote(sshClient)
-			if err = provisionMachine(ctx, exec, version, disablePublicIPDiscovery); err != nil {
+			if err = provisionMachine(ctx, exec, version); err != nil {
 				return nil, fmt.Errorf("provision machine: %w", err)
-			}
-		} else if disablePublicIPDiscovery {
-			if err = disableRemotePublicIPDiscovery(ctx, sshexec.NewRemote(sshClient)); err != nil {
-				return nil, err
 			}
 		}
 
@@ -603,7 +591,7 @@ func provisionOrConnectRemoteMachine(
 			remoteMachine.Port,
 			remoteMachine.KeyPath,
 		)
-		if err := provisionMachine(ctx, exec, version, disablePublicIPDiscovery); err != nil {
+		if err := provisionMachine(ctx, exec, version); err != nil {
 			return nil, fmt.Errorf("provision machine: %w", err)
 		}
 
@@ -613,11 +601,6 @@ func provisionOrConnectRemoteMachine(
 			// the old user groups and would deny access to /run/uncloud/api/uncloud.sock. Close the current session
 			// if it exists so the next session picks up the new groups.
 			conn.CloseControlMaster(ctx)
-		}
-	} else if disablePublicIPDiscovery {
-		exec := sshexec.NewSSHCLIRemote(remoteMachine.User, remoteMachine.Host, remoteMachine.Port, remoteMachine.KeyPath)
-		if err := disableRemotePublicIPDiscovery(ctx, exec); err != nil {
-			return nil, err
 		}
 	}
 

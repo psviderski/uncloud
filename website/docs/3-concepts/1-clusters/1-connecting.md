@@ -128,44 +128,13 @@ the config when initialising a cluster with `--uncloud-config /dev/null` if you 
 
 :::
 
-## Disable public IP discovery
+## LAN-only setup
 
-By default, the daemon queries external services to discover its public IP when you initialise a cluster or prepare a
-machine to join one. For a LAN-only deployment, pass `--no-public-ip-discovery` when you initialise the cluster or add a
-machine:
+To use LAN addresses without querying external public IP discovery services, specify `--public-ip none` and the machine's WireGuard endpoint when initialising or adding it:
 
 ```bash
-uc machine init user@192.168.1.10 --no-public-ip-discovery --no-dns --no-caddy --public-ip none --wg-endpoint 192.168.1.10
-uc machine add user@192.168.1.11 --no-public-ip-discovery --no-caddy --public-ip none --wg-endpoint 192.168.1.11
+uc machine init user@192.168.1.10 --no-dns --public-ip none --wg-endpoint 192.168.1.10
+uc machine add user@192.168.1.11 --public-ip none --wg-endpoint 192.168.1.11
 ```
 
-The installer saves the setting in a systemd drop-in before starting the daemon. The setting persists across restarts
-and upgrades. With `--no-install`, the CLI configures and restarts the existing daemon before initialisation. This requires
-root or sudo access and cannot undo requests from earlier runs. The remote daemon must support
-`UNCLOUD_NO_PUBLIC_IP_DISCOVERY`.
-
-You can also configure the daemon directly.
-
-Set `UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true` in the daemon's environment, or start `uncloudd` with
-`--no-public-ip-discovery`. With systemd, run `sudo systemctl edit uncloud` and add:
-
-```ini
-[Service]
-Environment=UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true
-```
-
-Then apply the setting:
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl restart uncloud
-```
-
-The daemon still discovers local interface addresses for WireGuard. Use `--wg-endpoint` to select a LAN endpoint
-explicitly, as shown above.
-
-`--public-ip none` controls the advertised ingress address. It does not disable external discovery by itself.
-An explicit `--public-ip` address is still honoured when discovery is disabled.
-
-This setting only disables public IP discovery requests. Managed DNS, Hub connections, image downloads, and certificate
-issuance have separate configuration. Use `--no-dns` when initialising a cluster to skip the managed DNS service.
+Discovery is skipped when WireGuard endpoints are explicit and the public IP is either `none` or an explicit address. If either value needs automatic discovery, Uncloud still queries public IP discovery services. The `--no-dns` flag separately disables the managed DNS setup for the new cluster.

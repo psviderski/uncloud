@@ -21,21 +21,20 @@ import (
 )
 
 type initOptions struct {
-	context             string
-	dnsEndpoint         string
-	name                string
-	network             string
-	noCaddy             bool
-	noDNS               bool
-	noInstall           bool
-	noPublicIPDiscovery bool
-	publicIP            string
-	sshKey              string
-	version             string
-	wgEndpoints         []string
-	wgPort              int
-	wgMTU               int
-	yes                 bool
+	context     string
+	dnsEndpoint string
+	name        string
+	network     string
+	noCaddy     bool
+	noDNS       bool
+	noInstall   bool
+	publicIP    string
+	sshKey      string
+	version     string
+	wgEndpoints []string
+	wgPort      int
+	wgMTU       int
+	yes         bool
 }
 
 func NewInitCommand() *cobra.Command {
@@ -127,10 +126,6 @@ Connection methods:
 		"Skip installation of Docker and the Uncloud daemon on the machine. "+
 			"Assumes they're already installed and running.",
 	)
-	cmd.Flags().BoolVar(
-		&opts.noPublicIPDiscovery, "no-public-ip-discovery", false,
-		"Disable external public IP discovery before initialisation. With --no-install, configure and restart the existing daemon (requires root or sudo).",
-	)
 	cmd.Flags().StringVar(
 		&opts.publicIP, "public-ip", "auto",
 		"Public IP address of the machine for ingress configuration. Use 'auto' for automatic detection, "+
@@ -206,17 +201,16 @@ func initCluster(ctx context.Context, uncli *cli.CLI, remoteMachine *cli.RemoteM
 			opts.wgMTU, network.MinWireGuardMTU)
 	}
 	initOpts := cli.InitClusterOptions{
-		Context:                  opts.context,
-		MachineName:              opts.name,
-		Network:                  netPrefix,
-		PublicIP:                 publicIP,
-		RemoteMachine:            remoteMachine,
-		SkipInstall:              opts.noInstall,
-		DisablePublicIPDiscovery: opts.noPublicIPDiscovery,
-		Version:                  opts.version,
-		WireguardMTU:             opts.wgMTU,
-		WireguardPort:            opts.wgPort,
-		AutoConfirm:              opts.yes,
+		Context:       opts.context,
+		MachineName:   opts.name,
+		Network:       netPrefix,
+		PublicIP:      publicIP,
+		RemoteMachine: remoteMachine,
+		SkipInstall:   opts.noInstall,
+		Version:       opts.version,
+		WireguardMTU:  opts.wgMTU,
+		WireguardPort: opts.wgPort,
+		AutoConfirm:   opts.yes,
 	}
 	if len(opts.wgEndpoints) > 0 {
 		expanded := cli.ExpandCommaSeparatedValues(opts.wgEndpoints)

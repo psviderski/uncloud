@@ -18,7 +18,7 @@ type Daemon struct {
 	machine *machine.Machine
 }
 
-func New(dataDir string, disablePublicIPDiscovery bool) (*Daemon, error) {
+func New(dataDir string) (*Daemon, error) {
 	listeners, err := activation.ListenersWithNames()
 	if err != nil {
 		return nil, fmt.Errorf("get systemd-activated sockets: %w", err)
@@ -33,10 +33,9 @@ func New(dataDir string, disablePublicIPDiscovery bool) (*Daemon, error) {
 	}
 
 	config := &machine.Config{
-		DisablePublicIPDiscovery: disablePublicIPDiscovery,
-		DataDir:                  dataDir,
-		ClusterAPISockPath:       machine.DefaultClusterAPISockPath,
-		ClusterAPIListener:       listener,
+		DataDir:            dataDir,
+		ClusterAPISockPath: machine.DefaultClusterAPISockPath,
+		ClusterAPIListener: listener,
 	}
 	mach, err := machine.NewMachine(config)
 	if err != nil {

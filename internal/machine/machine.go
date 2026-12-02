@@ -111,8 +111,6 @@ type Config struct {
 	CaddyConfigDir string
 	// DNSUpstreams specifies the upstream DNS servers for the embedded internal DNS server.
 	DNSUpstreams []netip.AddrPort
-	// DisablePublicIPDiscovery prevents requests to external public IP discovery services.
-	DisablePublicIPDiscovery bool
 }
 
 // SetDefaults returns a new Config with default values set where not provided.
@@ -890,7 +888,7 @@ func (m *Machine) InitCluster(ctx context.Context, req *pb.InitClusterRequest) (
 	// Use explicitly provided WireGuard endpoints, or use the routable IPs on the machine and its public IP
 	// if not provided. The IPs are auto-detected.
 	var endpoints []*pb.IPPort
-	publicIP, pubIPErr := m.discoverPublicIP()
+	publicIP, pubIPErr := discoverInitPublicIP(req)
 
 	if len(req.WireguardEndpoints) > 0 {
 		endpoints = req.WireguardEndpoints
@@ -900,7 +898,7 @@ func (m *Machine) InitCluster(ctx context.Context, req *pb.InitClusterRequest) (
 			return nil, status.Errorf(codes.Internal, "list routable IPs: %v", err)
 		}
 		// Ignore the error if failed to get the public IP using API services.
-		if pubIPErr == nil && publicIP.IsValid() && !slices.Contains(ips, publicIP) {
+		if pubIPErr == nil && !slices.Contains(ips, publicIP) {
 			ips = append(ips, publicIP)
 		}
 
@@ -922,7 +920,7 @@ func (m *Machine) InitCluster(ctx context.Context, req *pb.InitClusterRequest) (
 	}
 	if req.GetPublicIp() != nil {
 		addReq.PublicIp = req.GetPublicIp()
-	} else if req.GetPublicIpAuto() && pubIPErr == nil && publicIP.IsValid() {
+	} else if req.GetPublicIpAuto() && pubIPErr == nil {
 		addReq.PublicIp = pb.NewIP(publicIP)
 	}
 
@@ -1089,15 +1087,6 @@ func endpointsToAddrPorts(endpoints []*pb.IPPort) []netip.AddrPort {
 	return addrPorts
 }
 
-// discoverPublicIP returns no address when external discovery is disabled. Both cluster initialisation and
-// join-token generation use this policy so a LAN-only machine does not contact public IP discovery services.
-func (m *Machine) discoverPublicIP() (netip.Addr, error) {
-	if m.config.DisablePublicIPDiscovery {
-		return netip.Addr{}, nil
-	}
-	return network.GetPublicIP()
-}
-
 // Token returns the local machine's token that can be used for adding the machine to a cluster.
 func (m *Machine) Token(_ context.Context, _ *emptypb.Empty) (*pb.TokenResponse, error) {
 	if len(m.state.Network.PublicKey) == 0 {
@@ -1108,9 +1097,9 @@ func (m *Machine) Token(_ context.Context, _ *emptypb.Empty) (*pb.TokenResponse,
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "list routable IPs: %v", err)
 	}
-	publicIP, err := m.discoverPublicIP()
+	publicIP, err := network.GetPublicIP()
 	// Ignore the error if failed to get the public IP using API services.
-	if err == nil && publicIP.IsValid() && !slices.Contains(ips, publicIP) {
+	if err == nil && !slices.Contains(ips, publicIP) {
 		ips = append(ips, publicIP)
 	}
 	endpoints := make([]netip.AddrPort, len(ips))
@@ -1619,4 +1608,12 @@ func (m *Machine) MachineLogs(
 			return status.Error(codes.Canceled, ctx.Err().Error())
 		}
 	}
+}
+
+// discoverInitPublicIP skips external discovery when neither public ingress nor WireGuard endpoints need it.
+func discoverInitPublicIP(req *pb.InitClusterRequest) (netip.Addr, error) {
+	if !req.GetPublicIpAuto() && len(req.WireguardEndpoints) > 0 {
+		return netip.Addr{}, nil
+	}
+	return network.GetPublicIP()
 }

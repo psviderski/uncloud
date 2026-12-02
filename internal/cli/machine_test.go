@@ -2,26 +2,28 @@ package cli
 
 import (
 	"context"
-	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strings"
+	"errors"
+	"net/netip"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/psviderski/uncloud/api/pb"
+	"github.com/psviderski/uncloud/internal/machine"
+	"github.com/psviderski/uncloud/internal/secret"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/emptypb"
+
+	"github.com/stretchr/testify/assert"
 )
 
 func TestInstallCmd(t *testing.T) {
 	const scriptB64 = "SCRIPT_BASE64_PLACEHOLDER"
 
 	tests := []struct {
-		name                     string
-		user                     string
-		version                  string
-		disablePublicIPDiscovery bool
-		want                     string
+		name    string
+		user    string
+		version string
+		want    string
 	}{
 		{
 			name: "root",
@@ -46,65 +48,99 @@ func TestInstallCmd(t *testing.T) {
 			want: "printf '%s' SCRIPT_BASE64_PLACEHOLDER | base64 -d | " +
 				"sudo UNCLOUD_GROUP_ADD_USER=nonroot UNCLOUD_VERSION=v1.2.3 bash",
 		},
-		{
-			name:                     "root without public IP discovery",
-			user:                     "root",
-			disablePublicIPDiscovery: true,
-			want:                     "printf '%s' SCRIPT_BASE64_PLACEHOLDER | base64 -d | UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true bash",
-		},
-		{
-			name:                     "nonroot with version without public IP discovery",
-			user:                     "nonroot",
-			version:                  "v1.2.3",
-			disablePublicIPDiscovery: true,
-			want:                     "printf '%s' SCRIPT_BASE64_PLACEHOLDER | base64 -d | sudo UNCLOUD_GROUP_ADD_USER=nonroot UNCLOUD_VERSION=v1.2.3 UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true bash",
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, installCmd(scriptB64, tt.user, tt.version, tt.disablePublicIPDiscovery))
+			assert.Equal(t, tt.want, installCmd(scriptB64, tt.user, tt.version))
 		})
 	}
 }
 
-// discoveryExecutor runs the configuration script against an isolated directory and fake systemctl.
-type discoveryExecutor struct {
-	user    string
-	command string
+// The embedded interface fails the test if setup makes any unexpected RPC.
+type addMachineTokenClient struct {
+	pb.MachineClient
+	tokenCalls   int
+	inspectCalls int
+	inspectErr   error
+	publicKey    []byte
 }
 
-func (e *discoveryExecutor) Run(context.Context, string) (string, error) { return e.user, nil }
-func (e *discoveryExecutor) Stream(_ context.Context, command string, _, _ io.Writer) error {
-	e.command = command
-	return nil
+func (c *addMachineTokenClient) InspectMachine(context.Context, *emptypb.Empty, ...grpc.CallOption) (*pb.InspectMachineResponse, error) {
+	c.inspectCalls++
+	return &pb.InspectMachineResponse{Machines: []*pb.MachineDetails{{Machine: &pb.MachineInfo{Network: &pb.NetworkConfig{PublicKey: c.publicKey}}}}}, c.inspectErr
 }
-func (e *discoveryExecutor) Close() error { return nil }
 
-func TestDisableRemotePublicIPDiscovery(t *testing.T) {
-	for _, user := range []string{"root", "nonroot"} {
-		t.Run(user, func(t *testing.T) {
-			remote := &discoveryExecutor{user: user}
-			require.NoError(t, disableRemotePublicIPDiscovery(context.Background(), remote))
-			require.Equal(t, user != rootUser, strings.HasPrefix(remote.command, "sudo "))
+func (c *addMachineTokenClient) Token(context.Context, *emptypb.Empty, ...grpc.CallOption) (*pb.TokenResponse, error) {
+	c.tokenCalls++
+	token := machine.NewToken(secret.Secret("token-key"), netip.MustParseAddr("203.0.113.10"), []netip.AddrPort{netip.MustParseAddrPort("203.0.113.10:51820")})
+	encoded, err := token.String()
+	return &pb.TokenResponse{Token: encoded}, err
+}
 
-			dir := t.TempDir()
-			// Intercept systemctl to check that the setting exists before reload and restart.
-			systemctl := `#!/bin/bash
-set -eu
-test "$(cat "$TEST_SYSTEMD_DIR/uncloud.service.d/public-ip-discovery.conf")" = $'[Service]\nEnvironment=UNCLOUD_NO_PUBLIC_IP_DISCOVERY=true'
-echo "$*" >> "$TEST_SYSTEMD_DIR/calls"
-`
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "systemctl"), []byte(systemctl), 0o755))
-			command := strings.TrimPrefix(remote.command, "sudo ")
-			command = strings.ReplaceAll(command, "/etc/systemd/system", dir)
-			cmd := exec.Command("bash", "-c", command)
-			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "TEST_SYSTEMD_DIR="+dir)
-			out, err := cmd.CombinedOutput()
-			require.NoError(t, err, "%s", out)
-			calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+func TestGetAddMachineToken(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		endpoints     bool
+		publicIP      string
+		wantDiscovery bool
+	}{
+		{"none with explicit endpoints", true, "none", false},
+		{"explicit IP and endpoints", true, "203.0.113.20", false},
+		{"auto IP with explicit endpoints", true, "auto", true},
+		{"none with automatic endpoints", false, "none", true},
+		{"explicit IP with automatic endpoints", false, "203.0.113.20", true},
+		{"automatic IP and endpoints", false, "auto", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &addMachineTokenClient{publicKey: []byte("fresh-inspection-key")}
+			opts := AddMachineOptions{}
+			if tt.endpoints {
+				opts.WireguardEndpoints = []*pb.IPPort{pb.NewIPPort(netip.MustParseAddrPort("192.168.1.10:51820"))}
+			}
+			switch tt.publicIP {
+			case "auto":
+				opts.PublicIP = new(netip.Addr)
+			case "none":
+			default:
+				ip := netip.MustParseAddr(tt.publicIP)
+				opts.PublicIP = &ip
+			}
+			token, err := getAddMachineToken(context.Background(), c, opts)
 			require.NoError(t, err)
-			assert.Equal(t, "daemon-reload\nrestart uncloud.service\n", string(calls))
+			if tt.wantDiscovery {
+				require.Equal(t, 1, c.tokenCalls)
+				require.Zero(t, c.inspectCalls)
+				require.Equal(t, secret.Secret("token-key"), token.PublicKey)
+				require.Equal(t, netip.MustParseAddr("203.0.113.10"), token.PublicIP)
+				require.Len(t, token.Endpoints, 1)
+			} else {
+				require.Zero(t, c.tokenCalls, "Token RPC would perform external public IP discovery")
+				require.Equal(t, 1, c.inspectCalls)
+				require.Equal(t, secret.Secret(c.publicKey), token.PublicKey)
+				require.False(t, token.PublicIP.IsValid())
+				require.Empty(t, token.Endpoints)
+			}
+		})
+	}
+}
+
+func TestGetAddMachineTokenInspectionFailure(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		inspectErr error
+		wantError  string
+	}{
+		{"RPC failure", errors.New("inspection failed"), "inspection failed"},
+		{"missing key", nil, "did not return a public key"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &addMachineTokenClient{inspectErr: tt.inspectErr}
+			_, err := getAddMachineToken(context.Background(), c, AddMachineOptions{
+				WireguardEndpoints: []*pb.IPPort{pb.NewIPPort(netip.MustParseAddrPort("192.168.1.10:51820"))},
+			})
+			require.ErrorContains(t, err, tt.wantError)
+			require.Zero(t, c.tokenCalls, "inspection failures must not fall back to discovery")
 		})
 	}
 }
