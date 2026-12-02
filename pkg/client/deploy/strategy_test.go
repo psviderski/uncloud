@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/network"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/psviderski/uncloud/api/pb"
@@ -247,6 +248,97 @@ func TestDetermineUpdateOrder(t *testing.T) {
 				},
 			},
 			expected: api.UpdateOrderStopFirst,
+		},
+		{
+			name: "host network mode forces stop-first",
+			oldContainer: api.ServiceContainer{
+				Container: api.Container{
+					InspectResponse: container.InspectResponse{
+						ContainerJSONBase: &container.ContainerJSONBase{
+							HostConfig: &container.HostConfig{NetworkMode: "host"},
+						},
+						Config: &container.Config{Labels: map[string]string{}},
+					},
+				},
+			},
+			spec: api.ServiceSpec{
+				Container: api.ContainerSpec{
+					Image:       "nginx:latest",
+					NetworkMode: network.NetworkHost,
+				},
+			},
+			expected: api.UpdateOrderStopFirst,
+		},
+		{
+			name: "switching to host network mode forces stop-first",
+			oldContainer: api.ServiceContainer{
+				Container: api.Container{
+					InspectResponse: container.InspectResponse{
+						ContainerJSONBase: &container.ContainerJSONBase{
+							HostConfig: &container.HostConfig{NetworkMode: "uncloud"},
+						},
+						Config: &container.Config{Labels: map[string]string{}},
+					},
+				},
+			},
+			spec: api.ServiceSpec{
+				Container: api.ContainerSpec{
+					Image:       "nginx:latest",
+					NetworkMode: network.NetworkHost,
+				},
+			},
+			expected: api.UpdateOrderStopFirst,
+		},
+		{
+			name: "switching off host network mode forces stop-first",
+			oldContainer: api.ServiceContainer{
+				Container: api.Container{
+					InspectResponse: container.InspectResponse{
+						ContainerJSONBase: &container.ContainerJSONBase{
+							HostConfig: &container.HostConfig{NetworkMode: "host"},
+						},
+						Config: &container.Config{Labels: map[string]string{}},
+					},
+				},
+			},
+			spec: api.ServiceSpec{
+				Container: api.ContainerSpec{
+					Image: "nginx:latest",
+				},
+				// The old container may already listen on this port on the host without publishing it.
+				Ports: []api.PortSpec{
+					{
+						ContainerPort: 8080,
+						PublishedPort: 8080,
+						Protocol:      "tcp",
+						Mode:          api.PortModeHost,
+					},
+				},
+			},
+			expected: api.UpdateOrderStopFirst,
+		},
+		{
+			name: "explicit start-first is respected in host network mode",
+			oldContainer: api.ServiceContainer{
+				Container: api.Container{
+					InspectResponse: container.InspectResponse{
+						ContainerJSONBase: &container.ContainerJSONBase{
+							HostConfig: &container.HostConfig{NetworkMode: "host"},
+						},
+						Config: &container.Config{Labels: map[string]string{}},
+					},
+				},
+			},
+			spec: api.ServiceSpec{
+				Container: api.ContainerSpec{
+					Image:       "nginx:latest",
+					NetworkMode: network.NetworkHost,
+				},
+				UpdateConfig: api.UpdateConfig{
+					Order: api.UpdateOrderStartFirst,
+				},
+			},
+			expected: api.UpdateOrderStartFirst,
 		},
 	}
 
