@@ -127,3 +127,14 @@ cluster, but `uc machine init` creates a new one and writes the new cluster cont
 the config when initialising a cluster with `--uncloud-config /dev/null` if you don't want to save it.
 
 :::
+
+## LAN-only setup
+
+To use LAN addresses without querying external public IP discovery services, specify `--public-ip none` and the machine's WireGuard endpoint when initialising or adding it:
+
+```bash
+uc machine init user@192.168.1.10 --no-dns --public-ip none --wg-endpoint 192.168.1.10
+uc machine add user@192.168.1.11 --public-ip none --wg-endpoint 192.168.1.11
+```
+
+Discovery is skipped when WireGuard endpoints are explicit and the public IP is either `none` or an explicit address. If either value needs automatic discovery, Uncloud still queries public IP discovery services. The `--no-dns` flag separately disables the managed DNS setup for the new cluster.
