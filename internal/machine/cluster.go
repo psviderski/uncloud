@@ -336,6 +336,7 @@ func (cc *clusterController) ensureDockerNetwork(ctx context.Context) error {
 	if err := cc.dockerCtrl.EnsureUncloudNetwork(
 		ctx,
 		cc.state.Network.Subnet,
+		cc.state.Network.Subnet6,
 		cc.state.Network.EffectiveMTU(),
 		cc.dnsServer.ListenAddr(),
 	); err != nil {
@@ -674,6 +675,9 @@ func (cc *clusterController) configurePeers(machines []*pb.MachineInfo) error {
 			ManagementIP: manageIP,
 			AllEndpoints: endpoints,
 			PublicKey:    m.Network.PublicKey,
+		}
+		if subnet6 := subnet6FromProto(m.Network); subnet6.IsValid() {
+			peer.Subnet6 = &subnet6
 		}
 
 		currentEndpoint := currentPeerEndpoints[peer.PublicKey.String()]
