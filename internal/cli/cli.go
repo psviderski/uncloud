@@ -10,7 +10,6 @@ import (
 	"github.com/docker/cli/cli/streams"
 	"github.com/psviderski/uncloud/api/pb"
 	"github.com/psviderski/uncloud/internal/cli/config"
-	"github.com/psviderski/uncloud/internal/machine"
 	"github.com/psviderski/uncloud/internal/machine/cluster"
 	"github.com/psviderski/uncloud/internal/machine/network"
 	"github.com/psviderski/uncloud/internal/sshexec"
@@ -395,13 +394,9 @@ func (cli *CLI) AddMachine(ctx context.Context, opts AddMachineOptions) (_ *clie
 		return nil, nil, fmt.Errorf("machine prerequisites not satisfied: %s", checkResp.Error)
 	}
 
-	tokenResp, err := machineClient.Token(ctx, &emptypb.Empty{})
+	token, err := getAddMachineToken(ctx, machineClient.MachineClient, opts)
 	if err != nil {
-		return nil, nil, fmt.Errorf("get remote machine token: %w", err)
-	}
-	token, err := machine.ParseToken(tokenResp.Token)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parse remote machine token: %w", err)
+		return nil, nil, err
 	}
 
 	// Register the machine in the cluster using its public key and WireGuard endpoints from the token,

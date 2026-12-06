@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/cenkalti/backoff/v4"
 	"github.com/psviderski/uncloud/api/pb"
 	"github.com/psviderski/uncloud/internal/cli/tui"
+	"github.com/psviderski/uncloud/internal/machine"
 	"github.com/psviderski/uncloud/internal/sshexec"
 	"github.com/psviderski/uncloud/scripts"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -150,4 +152,29 @@ func waitMachineReady(ctx context.Context, machineClient pb.MachineClient, timeo
 		return nil
 	}
 	return backoff.Retry(inspect, boff)
+}
+
+// getAddMachineToken avoids the Token RPC's public IP discovery when all addresses are explicit.
+func getAddMachineToken(ctx context.Context, machineClient pb.MachineClient, opts AddMachineOptions) (machine.Token, error) {
+	if len(opts.WireguardEndpoints) > 0 && (opts.PublicIP == nil || opts.PublicIP.IsValid()) {
+		// Inspect again after any reset so the public key belongs to the current machine state.
+		resp, err := machineClient.InspectMachine(ctx, &emptypb.Empty{})
+		if err != nil {
+			return machine.Token{}, fmt.Errorf("inspect remote machine: %w", err)
+		}
+		if len(resp.GetMachines()) != 1 || len(resp.Machines[0].GetMachine().GetNetwork().GetPublicKey()) == 0 {
+			return machine.Token{}, fmt.Errorf("remote machine inspection did not return a public key")
+		}
+		return machine.NewToken(resp.Machines[0].Machine.Network.PublicKey, netip.Addr{}, nil), nil
+	}
+
+	resp, err := machineClient.Token(ctx, &emptypb.Empty{})
+	if err != nil {
+		return machine.Token{}, fmt.Errorf("get remote machine token: %w", err)
+	}
+	token, err := machine.ParseToken(resp.Token)
+	if err != nil {
+		return machine.Token{}, fmt.Errorf("parse remote machine token: %w", err)
+	}
+	return token, nil
 }

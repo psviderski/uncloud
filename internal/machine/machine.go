@@ -888,7 +888,7 @@ func (m *Machine) InitCluster(ctx context.Context, req *pb.InitClusterRequest) (
 	// Use explicitly provided WireGuard endpoints, or use the routable IPs on the machine and its public IP
 	// if not provided. The IPs are auto-detected.
 	var endpoints []*pb.IPPort
-	publicIP, pubIPErr := network.GetPublicIP()
+	publicIP, pubIPErr := discoverInitPublicIP(req)
 
 	if len(req.WireguardEndpoints) > 0 {
 		endpoints = req.WireguardEndpoints
@@ -1608,4 +1608,12 @@ func (m *Machine) MachineLogs(
 			return status.Error(codes.Canceled, ctx.Err().Error())
 		}
 	}
+}
+
+// discoverInitPublicIP skips external discovery when neither public ingress nor WireGuard endpoints need it.
+func discoverInitPublicIP(req *pb.InitClusterRequest) (netip.Addr, error) {
+	if !req.GetPublicIpAuto() && len(req.WireguardEndpoints) > 0 {
+		return netip.Addr{}, nil
+	}
+	return network.GetPublicIP()
 }
