@@ -13,6 +13,7 @@ import (
 	composecli "github.com/compose-spec/compose-go/v2/cli"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/mount"
+	"github.com/docker/docker/api/types/network"
 	"github.com/docker/go-units"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -1212,6 +1213,154 @@ services:
 			require.NoError(t, err)
 
 			assert.Equal(t, tt.expected, spec.UpdateConfig)
+		})
+	}
+}
+
+func TestServiceSpecFromCompose_NetworkMode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		composeYAML string
+		expected    string
+		// expectedOrder is the update order in the spec. The stop-first default for the host network mode is
+		// determined at deploy time, so it must stay empty unless set explicitly.
+		expectedOrder string
+		wantErr       string
+	}{
+		{
+			name: "default",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+`,
+		},
+		{
+			name: "host",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    network_mode: host
+`,
+			expected: network.NetworkHost,
+		},
+		{
+			name: "host with update_config without order",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    network_mode: host
+    deploy:
+      update_config:
+        monitor: 10s
+`,
+			expected: network.NetworkHost,
+		},
+		{
+			name: "host with explicit start-first order",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    network_mode: host
+    deploy:
+      update_config:
+        order: start-first
+`,
+			expected:      network.NetworkHost,
+			expectedOrder: api.UpdateOrderStartFirst,
+		},
+		{
+			name: "none is unsupported",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    network_mode: none
+`,
+			wantErr: "unsupported network_mode 'none'",
+		},
+		{
+			name: "bridge is unsupported",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    network_mode: bridge
+`,
+			wantErr: "unsupported network_mode 'bridge'",
+		},
+		{
+			name: "service is unsupported",
+			composeYAML: `
+services:
+  db:
+    image: postgres
+  test:
+    image: nginx
+    network_mode: service:db
+`,
+			wantErr: "unsupported network_mode 'service:db'",
+		},
+		{
+			name: "host with ports",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    network_mode: host
+    ports:
+      - target: 3000
+        published: 5000
+        mode: host
+`,
+			wantErr: "cannot be used with network_mode 'host'",
+		},
+		{
+			name: "host with ingress x-ports",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    network_mode: host
+    x-ports:
+      - app.example.com:8080/https
+`,
+			wantErr: "cannot be used with network_mode 'host'",
+		},
+		{
+			name: "host with host mode x-ports",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    network_mode: host
+    x-ports:
+      - 5000:3000@host
+`,
+			wantErr: "cannot be used with network_mode 'host'",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project, err := LoadProjectFromContent(context.Background(), tt.composeYAML)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+
+			spec, err := ServiceSpecFromCompose(project, "test")
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.expected, spec.Container.NetworkMode)
+			assert.Equal(t, tt.expectedOrder, spec.UpdateConfig.Order)
+			require.NoError(t, spec.Validate())
 		})
 	}
 }

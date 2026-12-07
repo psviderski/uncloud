@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"slices"
 
+	"github.com/docker/docker/api/types/network"
 	"github.com/psviderski/uncloud/api/pb"
 	"github.com/psviderski/uncloud/internal/secret"
 	"github.com/psviderski/uncloud/pkg/api"
@@ -453,6 +454,13 @@ func determineUpdateOrder(oldContainer api.ServiceContainer, spec api.ServiceSpe
 	// User explicitly set order - respect it
 	if spec.UpdateConfig.Order != "" {
 		return spec.UpdateConfig.Order
+	}
+
+	// Host network containers bind ports directly on the host, so the old one must stop first.
+	oldIsHost := oldContainer.ContainerJSONBase != nil && oldContainer.HostConfig != nil &&
+		oldContainer.HostConfig.NetworkMode.IsHost()
+	if spec.Container.NetworkMode == network.NetworkHost || oldIsHost {
+		return api.UpdateOrderStopFirst
 	}
 
 	// Port conflicts require stop-first
