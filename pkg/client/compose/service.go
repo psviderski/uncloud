@@ -70,6 +70,10 @@ func ServiceSpecFromCompose(project *types.Project, serviceName string) (api.Ser
 	if labels := mergeLabels(service.Labels, service.CustomLabels); len(labels) > 0 {
 		spec.Container.Labels = labels
 	}
+	// compose-go puts services without networks on "default", which stays open, so store nothing for it
+	if nets := slices.Sorted(maps.Keys(service.Networks)); !slices.Equal(nets, []string{"default"}) {
+		spec.Container.Networks = nets
+	}
 
 	// Map x-caddy extension to spec.Caddy if specified.
 	if caddy, ok := service.Extensions[CaddyExtensionKey].(Caddy); ok && caddy.Config != "" {
@@ -530,15 +534,6 @@ func validateServicesFeatures(project *types.Project) []error {
 				errs = append(errs, err(service.Name, "deploy rollback_config"))
 			}
 		}
-		// we only allow the 'default' network, nothing else.
-		if x := service.Networks; x != nil {
-			if len(x) != 1 {
-				errs = append(errs, err(service.Name, "networks"))
-			} else if _, ok := x["default"]; !ok {
-				errs = append(errs, err(service.Name, "networks"))
-			}
-		}
-
 		// Err about depends_on conditions 'service_completed_successfully' that we do not support because services in
 		// Uncloud are long-running. Services that run to completion need a separate abstraction, e.g. a Job.
 		// Plus we don't want the lifecycle of a service to control the lifecycle of another one. It should be fully
