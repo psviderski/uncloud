@@ -38,7 +38,11 @@ func (c *Controller) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("subscribe to container changes: %w", err)
 	}
-	c.log.Info("Subscribed to container changes for the network policy")
+	_, machineChanges, err := c.store.SubscribeMachines(ctx)
+	if err != nil {
+		return fmt.Errorf("subscribe to machine changes: %w", err)
+	}
+	c.log.Info("Subscribed to container and machine changes for the network policy")
 
 	periodic := time.NewTicker(periodicReconcileInterval)
 	defer periodic.Stop()
@@ -69,6 +73,14 @@ func (c *Controller) Run(ctx context.Context) error {
 			if debounceC == nil {
 				debounceC = time.After(debounceInterval)
 			}
+		case _, ok := <-machineChanges:
+			if !ok {
+				return fmt.Errorf("subscription to machine changes in cluster store failed")
+			}
+			// start debounce on first change
+			if debounceC == nil {
+				debounceC = time.After(debounceInterval)
+			}
 		case <-debounceC:
 			debounceC = nil
 			run(false, true)
@@ -89,7 +101,12 @@ func (c *Controller) reconcile(ctx context.Context, force bool) error {
 	if err != nil {
 		return fmt.Errorf("list containers: %w", err)
 	}
-	policy := BuildPolicy(c.machineId, ctrs)
+	machines, err := c.store.ListMachines(ctx)
+	if err != nil {
+		return fmt.Errorf("list machines: %w", err)
+	}
+
+	policy, warnings := BuildPolicy(c.machineId, ctrs, machines)
 	ruleset := Render(policy)
 
 	changed := ruleset != c.lastRuleset
@@ -104,7 +121,10 @@ func (c *Controller) reconcile(ctx context.Context, force bool) error {
 
 	// only log on change so periodic applies don't spam
 	if changed {
-		c.log.Info("Applied network policy.", "protected_containers", len(policy.Protected))
+		for _, w := range warnings {
+			c.log.Warn("Ignoring invalid network policy label.", "err", w)
+		}
+		c.log.Info("Applied network policy.", "protected_containers", policy.ProtectedCount())
 	}
 	return nil
 }
