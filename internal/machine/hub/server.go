@@ -1,22 +1,14 @@
 package hub
 
 import (
-	"time"
-
 	"github.com/psviderski/uncloud/api/pb"
+	"github.com/psviderski/uncloud/hub/tunnel"
 	"github.com/psviderski/uncloud/internal/grpcversion"
 	"github.com/siderolabs/grpc-proxy/proxy"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
-)
-
-const (
-	// keepaliveTime is how long a tunnel can be idle before the machine pings Hub through it.
-	keepaliveTime = 30 * time.Second
-	// keepaliveTimeout is how long the machine waits for the reply before it closes the tunnel.
-	keepaliveTimeout = 10 * time.Second
 )
 
 // allowedMethods are the Uncloud API methods that Hub can call through a tunnel. Hub has read-only access, so they
@@ -39,8 +31,8 @@ func NewAPIServer(director proxy.StreamDirector) *grpc.Server {
 		// Ping Hub through the tunnel when it's idle. The pings travel inside the tunnel stream as data, so they check
 		// the whole path to Hub, including proxies in front of it, and keep proxies from closing the tunnel as idle.
 		grpc.KeepaliveParams(keepalive.ServerParameters{
-			Time:    keepaliveTime,
-			Timeout: keepaliveTimeout,
+			Time:    tunnel.KeepaliveTime,
+			Timeout: tunnel.KeepaliveTimeout,
 		}),
 	)
 }
