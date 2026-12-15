@@ -163,3 +163,23 @@ Address:        127.0.0.11#53
 Name:   c337f00600de51ef4375c9a9a267dba5.m.internal
 Address: 10.210.0.1
 ```
+
+## IPv6
+
+If the cluster was initialised with IPv6 enabled (`uc machine init --ipv6`), every machine is allocated a `/64` IPv6
+subnet in addition to its IPv4 subnet and service containers get both an IPv4 and IPv6 address. All the names above
+then resolve to `AAAA` records as well as `A` records:
+
+```
+$ nslookup -type=AAAA web.internal
+Server:         127.0.0.11
+Address:        127.0.0.11#53
+
+Name:   web.internal
+Address: fd12:3456:789a::2
+Name:   web.internal
+Address: fd12:3456:789a:1::2
+```
+
+The `rr` and `nearest` modes apply to each address family independently. In an IPv4-only cluster, `AAAA` queries for
+existing names return an empty answer.

@@ -23,6 +23,8 @@ import (
 type initOptions struct {
 	context     string
 	dnsEndpoint string
+	ipv6        bool
+	ipv6Network string
 	name        string
 	network     string
 	noCaddy     bool
@@ -59,6 +61,10 @@ Connection methods:
 
   # Initialise with a non-root user and custom SSH port and key.
   uc machine init ubuntu@<your-server-ip>:2222 -i ~/.ssh/mykey
+
+  # Initialise a dual-stack cluster: containers get an IPv6 address in addition to IPv4 from a randomly generated
+  # private (ULA) IPv6 network. Use --ipv6-network to provide your own IPv6 network instead.
+  uc machine init root@<your-server-ip> --ipv6
 
   # Initialise without Caddy (no reverse proxy) and without an automatically managed domain name (xxxxxx.uncld.dev).
   # You can deploy Caddy with 'uc caddy deploy' and reserve a domain with 'uc dns reserve' later.
@@ -105,6 +111,18 @@ Connection methods:
 	)
 	cmd.Flags().StringVar(&opts.dnsEndpoint, "dns-endpoint", dns.DefaultUncloudDNSAPIEndpoint,
 		"API endpoint for the Uncloud DNS service.")
+	cmd.Flags().BoolVar(
+		&opts.ipv6, "ipv6", false,
+		"Enable IPv6 for machines and services in addition to IPv4 (dual-stack). Every machine is allocated "+
+			"a /64 IPv6 subnet\nand service containers get both an IPv4 and IPv6 address. "+
+			"Requires Docker 27.0+ and IPv6 enabled in the kernel on all machines.\n"+
+			"Can't be changed after the cluster is initialised.",
+	)
+	cmd.Flags().StringVar(
+		&opts.ipv6Network, "ipv6-network", "",
+		"IPv6 network CIDR (/64 or larger) to use for machines and services. Implies --ipv6.\n"+
+			"(default is a randomly generated unique local (ULA) fdXX:XXXX:XXXX::/48 network)",
+	)
 	cmd.Flags().StringVarP(
 		&opts.name, "name", "n", "",
 		"Assign a name to the machine. (default is the machine's hostname)",
@@ -180,6 +198,22 @@ func initCluster(ctx context.Context, uncli *cli.CLI, remoteMachine *cli.RemoteM
 		return fmt.Errorf("parse network CIDR: %w", err)
 	}
 
+	// IPv6 is opt-in. The zero prefix means the cluster is IPv4-only.
+	var netPrefix6 netip.Prefix
+	if opts.ipv6Network != "" {
+		if netPrefix6, err = netip.ParsePrefix(opts.ipv6Network); err != nil {
+			return fmt.Errorf("parse IPv6 network CIDR (--ipv6-network): %w", err)
+		}
+		if err = network.ValidateNetwork6(netPrefix6); err != nil {
+			return fmt.Errorf("invalid IPv6 network (--ipv6-network): %w", err)
+		}
+		netPrefix6 = netPrefix6.Masked()
+	} else if opts.ipv6 {
+		if netPrefix6, err = network.NewRandomULANetwork(); err != nil {
+			return fmt.Errorf("generate IPv6 network: %w", err)
+		}
+	}
+
 	var publicIP *netip.Addr
 	switch opts.publicIP {
 	case "auto":
@@ -204,6 +238,7 @@ func initCluster(ctx context.Context, uncli *cli.CLI, remoteMachine *cli.RemoteM
 		Context:       opts.context,
 		MachineName:   opts.name,
 		Network:       netPrefix,
+		Network6:      netPrefix6,
 		PublicIP:      publicIP,
 		RemoteMachine: remoteMachine,
 		SkipInstall:   opts.noInstall,

@@ -30,6 +30,10 @@ uc machine init [schema://]USER@HOST[:PORT] [flags]
   # Initialise with a non-root user and custom SSH port and key.
   uc machine init ubuntu@<your-server-ip>:2222 -i ~/.ssh/mykey
 
+  # Initialise a dual-stack cluster: containers get an IPv6 address in addition to IPv4 from a randomly generated
+  # private (ULA) IPv6 network. Use --ipv6-network to provide your own IPv6 network instead.
+  uc machine init root@<your-server-ip> --ipv6
+
   # Initialise without Caddy (no reverse proxy) and without an automatically managed domain name (xxxxxx.uncld.dev).
   # You can deploy Caddy with 'uc caddy deploy' and reserve a domain with 'uc dns reserve' later.
   uc machine init root@<your-server-ip> --no-caddy --no-dns
@@ -41,6 +45,11 @@ uc machine init [schema://]USER@HOST[:PORT] [flags]
   -c, --context string        Name of the new context to be created in the Uncloud config to manage the cluster. (default "default")
       --dns-endpoint string   API endpoint for the Uncloud DNS service. (default "https://dns.uncloud.run/v1")
   -h, --help                  help for init
+      --ipv6                  Enable IPv6 for machines and services in addition to IPv4 (dual-stack). Every machine is allocated a /64 IPv6 subnet
+                              and service containers get both an IPv4 and IPv6 address. Requires Docker 27.0+ and IPv6 enabled in the kernel on all machines.
+                              Can't be changed after the cluster is initialised.
+      --ipv6-network string   IPv6 network CIDR (/64 or larger) to use for machines and services. Implies --ipv6.
+                              (default is a randomly generated unique local (ULA) fdXX:XXXX:XXXX::/48 network)
   -n, --name string           Assign a name to the machine. (default is the machine's hostname)
       --network string        IPv4 network CIDR to use for machines and services. (default "10.210.0.0/16")
       --no-caddy              Don't deploy Caddy reverse proxy service to the machine. You can deploy it later with 'uc caddy deploy'.

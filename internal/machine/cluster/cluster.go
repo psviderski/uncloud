@@ -20,6 +20,10 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
+// storeKeyNetwork6 is the cluster store key for the optional IPv6 network machine subnets are allocated from.
+// IPv6 is not enabled for the cluster if the key is not set.
+const storeKeyNetwork6 = "network6"
+
 type Cluster struct {
 	pb.UnimplementedClusterServer
 
@@ -48,7 +52,9 @@ func (c *Cluster) UpdateMachineID(mid string) {
 	c.machineID = mid
 }
 
-func (c *Cluster) Init(ctx context.Context, network netip.Prefix) error {
+// Init initialises the cluster state with the IPv4 network machine subnets are allocated from. If network6 is valid,
+// IPv6 is enabled for the cluster and every machine is additionally allocated an IPv6 subnet from network6.
+func (c *Cluster) Init(ctx context.Context, network, network6 netip.Prefix) error {
 	select {
 	case <-c.initialised:
 		return fmt.Errorf("cluster is already initialised on this machine")
@@ -57,6 +63,11 @@ func (c *Cluster) Init(ctx context.Context, network netip.Prefix) error {
 
 	if err := c.store.Put(ctx, "network", network.String()); err != nil {
 		return fmt.Errorf("put network to store: %w", err)
+	}
+	if network6.IsValid() {
+		if err := c.store.Put(ctx, storeKeyNetwork6, network6.Masked().String()); err != nil {
+			return fmt.Errorf("put IPv6 network to store: %w", err)
+		}
 	}
 	if err := c.store.Put(ctx, "created_at", time.Now().UTC().Format(time.RFC3339)); err != nil {
 		return fmt.Errorf("put created_at to store: %w", err)
@@ -117,6 +128,7 @@ func (c *Cluster) AddMachineWithoutReadyCheck(
 		return nil, status.Errorf(codes.Internal, "list machines: %v", err)
 	}
 	allocatedSubnets := make([]netip.Prefix, len(machines))
+	var allocatedSubnets6 []netip.Prefix
 	for i, m := range machines {
 		if req.Name != "" && m.Name == req.Name {
 			return nil, status.Errorf(codes.AlreadyExists, "machine with name %q already exists", req.Name)
@@ -136,6 +148,12 @@ func (c *Cluster) AddMachineWithoutReadyCheck(
 			)
 		}
 		allocatedSubnets[i], _ = m.Network.Subnet.ToPrefix()
+		// Machines added by an older daemon version or before IPv6 was enabled don't have an IPv6 subnet.
+		if m.Network.Subnet6 != nil {
+			if subnet6, pErr := m.Network.Subnet6.ToPrefix(); pErr == nil {
+				allocatedSubnets6 = append(allocatedSubnets6, subnet6)
+			}
+		}
 	}
 
 	mid, err := NewMachineID()
@@ -166,6 +184,22 @@ func (c *Cluster) AddMachineWithoutReadyCheck(
 		return nil, status.Errorf(codes.Internal, "allocate subnet for machine: %v", err)
 	}
 
+	// Allocate an IPv6 subnet for the machine as well if IPv6 is enabled for the cluster.
+	clusterNetwork6, err := c.network6(ctx)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "get cluster IPv6 network: %v", err)
+	}
+	var subnet6 netip.Prefix
+	if clusterNetwork6.IsValid() {
+		ipam6, err := NewIPAMWithAllocated(clusterNetwork6, allocatedSubnets6)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "create IPv6 IPAM manager: %v", err)
+		}
+		if subnet6, err = ipam6.AllocateSubnetLen(network.Subnet6Bits); err != nil {
+			return nil, status.Errorf(codes.Internal, "allocate IPv6 subnet for machine: %v", err)
+		}
+	}
+
 	m := &pb.MachineInfo{
 		Id:   mid,
 		Name: name,
@@ -177,13 +211,20 @@ func (c *Cluster) AddMachineWithoutReadyCheck(
 		},
 		PublicIp: req.PublicIp,
 	}
+	if subnet6.IsValid() {
+		m.Network.Subnet6 = pb.NewIPPrefix(subnet6)
+	}
 	// TODO: announce the new machine to the cluster members and achieve consensus.
 	//  We should perhaps not proceed if this machine is in a minority partition.
 	if err = c.store.CreateMachine(ctx, m); err != nil {
 		return nil, status.Errorf(codes.Internal, "create machine: %v", err)
 	}
-	slog.Info("Machine added to the cluster.",
-		"id", m.Id, "name", m.Name, "subnet", subnet, "public_key", secret.Secret(m.Network.PublicKey))
+	logAttrs := []any{"id", m.Id, "name", m.Name, "subnet", subnet}
+	if subnet6.IsValid() {
+		logAttrs = append(logAttrs, "subnet6", subnet6)
+	}
+	logAttrs = append(logAttrs, "public_key", secret.Secret(m.Network.PublicKey))
+	slog.Info("Machine added to the cluster.", logAttrs...)
 
 	resp := &pb.AddMachineResponse{Machine: m}
 	return resp, nil
@@ -197,6 +238,22 @@ func (c *Cluster) network(ctx context.Context) (netip.Prefix, error) {
 	prefix, err := netip.ParsePrefix(net)
 	if err != nil {
 		return netip.Prefix{}, status.Errorf(codes.Internal, "parse network prefix: %v", err)
+	}
+	return prefix, nil
+}
+
+// network6 returns the IPv6 network of the cluster or the zero prefix if IPv6 is not enabled for the cluster.
+func (c *Cluster) network6(ctx context.Context) (netip.Prefix, error) {
+	var net string
+	if err := c.store.Get(ctx, storeKeyNetwork6, &net); err != nil {
+		if errors.Is(err, store.ErrKeyNotFound) {
+			return netip.Prefix{}, nil
+		}
+		return netip.Prefix{}, fmt.Errorf("get IPv6 network from store: %w", err)
+	}
+	prefix, err := netip.ParsePrefix(net)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("parse IPv6 network prefix: %w", err)
 	}
 	return prefix, nil
 }

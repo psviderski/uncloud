@@ -67,6 +67,14 @@ func list(ctx context.Context, uncli *cli.CLI, output string) error {
 		m := member.Machine
 		subnet, _ := m.Network.Subnet.ToPrefix()
 		subnet = netip.PrefixFrom(network.MachineIP(subnet), subnet.Bits())
+		address := subnet.String()
+		// Show the machine IPv6 address as well if IPv6 is enabled for the cluster.
+		if m.Network.Subnet6 != nil {
+			if subnet6, err := m.Network.Subnet6.ToPrefix(); err == nil {
+				subnet6 = netip.PrefixFrom(network.MachineIP(subnet6), subnet6.Bits())
+				address += tui.Faint.Render(", ") + subnet6.String()
+			}
+		}
 
 		publicIP := "-"
 		if m.PublicIp != nil {
@@ -108,7 +116,7 @@ func list(ctx context.Context, uncli *cli.CLI, output string) error {
 		t.Row(
 			m.Name,
 			capitalise(member.State.String()),
-			subnet.String(),
+			address,
 			publicIP,
 			strings.Join(endpoints, tui.Faint.Render(", ")),
 			osName,
