@@ -30,6 +30,8 @@ A small Virtual Private Server (VPS) or dedicated server from providers like [He
 [DigitalOcean](https://www.digitalocean.com) is a great choice for learning Uncloud and running lightweight services. We
 recommend using a freshly installed server as existing services on ports 80 and 443 can cause conflicts.
 
+If you just created the server, verify that you can connect to it using `ssh` before running `uc machine init`.
+
 **Minimum requirements:** 1 vCPU, 512 MB RAM, Ubuntu 22.04 or Debian 11, AMD64 (recommended) or ARM64 architecture.
 Other Linux distributions may work, but haven't been tested yet.
 
