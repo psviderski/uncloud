@@ -1,13 +1,13 @@
 package hub
 
 import (
+	"slices"
+
 	"github.com/psviderski/uncloud/api/pb"
-	"github.com/psviderski/uncloud/hub/tunnel"
 	"github.com/psviderski/uncloud/internal/grpcversion"
 	"github.com/siderolabs/grpc-proxy/proxy"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 )
 
@@ -18,23 +18,17 @@ var allowedMethods = map[string]struct{}{
 	pb.Machine_InspectMachine_FullMethodName: {},
 }
 
-// NewAPIServer returns the gRPC server that serves Hub requests from tunnels. Like the cluster API server, it routes
-// requests to local or remote machines with the director, but only for the allowed methods. The allowlist must be
-// enforced here because the machines behind the director trust each other's requests.
-func NewAPIServer(director proxy.StreamDirector) *grpc.Server {
-	return grpc.NewServer(
+// newAPIServer returns a gRPC server with the options from opts that serves Hub requests from a tunnel. Like
+// the cluster API server, it routes requests to local or remote machines with the director, but only for the allowed
+// methods. The allowlist must be enforced here because the machines behind the director trust each other's requests.
+func newAPIServer(director proxy.StreamDirector, opts ...grpc.ServerOption) *grpc.Server {
+	return grpc.NewServer(slices.Concat(opts, []grpc.ServerOption{
 		grpc.ForceServerCodecV2(proxy.Codec()),
 		// The unknown service handler serves all requests as streams so only stream interceptors are needed.
 		// Don't register services on this server because their unary methods would skip the allowlist.
 		grpc.ChainStreamInterceptor(allowlistInterceptor, grpcversion.ServerStreamInterceptor),
 		grpc.UnknownServiceHandler(proxy.TransparentHandler(director)),
-		// Ping Hub through the tunnel when it's idle. The pings travel inside the tunnel stream as data, so they check
-		// the whole path to Hub, including proxies in front of it, and keep proxies from closing the tunnel as idle.
-		grpc.KeepaliveParams(keepalive.ServerParameters{
-			Time:    tunnel.KeepaliveTime,
-			Timeout: tunnel.KeepaliveTimeout,
-		}),
-	)
+	})...)
 }
 
 func allowlistInterceptor(

@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	apiproxy "github.com/psviderski/uncloud/internal/machine/api/proxy"
 	"github.com/psviderski/uncloud/internal/machine/network"
 	"github.com/psviderski/uncloud/internal/secret"
+	"github.com/siderolabs/grpc-proxy/proxy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -65,32 +67,32 @@ func TestParseEndpoint(t *testing.T) {
 	}
 }
 
-func TestNewConnector_InvalidConfig(t *testing.T) {
+func TestConnector_InvalidConfig(t *testing.T) {
 	t.Parallel()
 
 	priv, _, err := network.NewMachineKeys()
 	require.NoError(t, err)
-	valid := Config{Endpoint: "https://hub.uncloud.run", ClusterID: clusterID, MachineID: machineID, PrivateKey: priv}
+	valid := config{Endpoint: "https://hub.uncloud.run", ClusterID: clusterID, MachineID: machineID, PrivateKey: priv}
 
 	tests := []struct {
 		name   string
-		modify func(c *Config)
+		modify func(c *config)
 	}{
-		{name: "invalid endpoint", modify: func(c *Config) { c.Endpoint = "hub.uncloud.run" }},
-		{name: "empty cluster ID", modify: func(c *Config) { c.ClusterID = "" }},
-		{name: "empty machine ID", modify: func(c *Config) { c.MachineID = "" }},
-		{name: "invalid private key", modify: func(c *Config) { c.PrivateKey = secret.Secret("short") }},
+		{name: "invalid endpoint", modify: func(c *config) { c.Endpoint = "hub.uncloud.run" }},
+		{name: "empty cluster ID", modify: func(c *config) { c.ClusterID = "" }},
+		{name: "empty machine ID", modify: func(c *config) { c.MachineID = "" }},
+		{name: "invalid private key", modify: func(c *config) { c.PrivateKey = secret.Secret("short") }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := valid
 			tt.modify(&c)
-			_, err := NewConnector(c, grpc.NewServer())
+			_, err := newConnector(c, nil)
 			assert.Error(t, err)
 		})
 	}
 
-	_, err = NewConnector(valid, grpc.NewServer())
+	_, err = newConnector(valid, nil)
 	assert.NoError(t, err)
 }
 
@@ -131,14 +133,8 @@ func TestConnector_HubReadOnlyAccess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	sockPath := serveLocalMachineAPI(t)
-	director := apiproxy.NewDirector(sockPath, 0, nil)
-	t.Cleanup(director.Close)
-	apiServer := NewAPIServer(director.Director)
-	t.Cleanup(apiServer.Stop)
-
 	hub := tunneltest.NewHub(t)
-	connector := newTestConnector(t, hub, true, apiServer)
+	connector := newTestConnector(t, hub, true, newLocalDirector(t))
 	runConnector(t, ctx, connector)
 
 	cc, err := hub.APIConn(ctx, machineID)
@@ -162,9 +158,9 @@ func TestConnector_ReopensClosedTunnel(t *testing.T) {
 	defer cancel()
 
 	hub := tunneltest.NewHub(t)
-	proxy := newCountingProxy(t, hub.Addr())
-	connector := newTestConnector(t, hub, true, newClusterServer(t))
-	connector.endpoint = "http://" + proxy.addr
+	tcpProxy := newCountingProxy(t, hub.Addr())
+	connector := newTestConnector(t, hub, true, newLocalDirector(t))
+	connector.endpoint = "http://" + tcpProxy.addr
 	runConnector(t, ctx, connector)
 
 	_, err := hub.APIConn(ctx, machineID)
@@ -181,12 +177,47 @@ func TestConnector_ReopensClosedTunnel(t *testing.T) {
 		return s.State == StateConnected && s.Since.After(opened) && s.LastError != nil
 	}, 5*time.Second, 10*time.Millisecond, "connector didn't reopen the tunnel")
 	// The connection of the closed tunnel could be dead, so the connector must not reuse it.
-	assert.EqualValues(t, 2, proxy.conns.Load(), "connector didn't reopen the tunnel over a new connection")
+	assert.EqualValues(t, 2, tcpProxy.conns.Load(), "connector didn't reopen the tunnel over a new connection")
 
 	cc, err := hub.APIConn(ctx, machineID)
 	require.NoError(t, err)
 	_, err = pb.NewClusterClient(cc).ListMachines(ctx, &emptypb.Empty{})
 	assert.NoError(t, err)
+}
+
+func TestConnector_BacksOffWhenHubEndsTunnels(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	hub := tunneltest.NewHub(t)
+	connector := newTestConnector(t, hub, true, nil)
+	connector.maxRetryInterval = time.Minute
+	backedOff := make(chan struct{})
+	var once sync.Once
+	connector.onStatus = func(s Status) {
+		switch s.State {
+		case StateConnected:
+			// Hub accepts every tunnel and ends it right after.
+			go func() {
+				if _, err := hub.APIConn(ctx, machineID); err == nil {
+					hub.Drop(machineID)
+				}
+			}()
+		case StateRetrying:
+			// The first waits are at most 1.5 of the minimum interval because of the jitter.
+			if s.RetryAt.Sub(s.LastErrorAt) > 5*connector.minRetryInterval {
+				once.Do(func() { close(backedOff) })
+			}
+		}
+	}
+	runConnector(t, ctx, connector)
+
+	select {
+	case <-backedOff:
+	case <-ctx.Done():
+		t.Fatal("connector didn't back off while Hub kept ending its tunnels")
+	}
 }
 
 func TestConnector_Unauthenticated(t *testing.T) {
@@ -195,7 +226,7 @@ func TestConnector_Unauthenticated(t *testing.T) {
 	defer cancel()
 
 	hub := tunneltest.NewHub(t)
-	connector := newTestConnector(t, hub, false, newClusterServer(t))
+	connector := newTestConnector(t, hub, false, nil)
 	runConnector(t, ctx, connector)
 
 	require.Eventually(t, func() bool {
@@ -213,10 +244,13 @@ func TestConnector_StopsWhenCancelled(t *testing.T) {
 	defer cancel()
 
 	hub := tunneltest.NewHub(t)
-	connector := newTestConnector(t, hub, true, newClusterServer(t))
+	connector := newTestConnector(t, hub, true, nil)
 
-	runErr := make(chan error, 1)
-	go func() { runErr <- connector.Run(ctx) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		connector.Run(ctx)
+	}()
 	require.Eventually(t, func() bool {
 		return connector.Status().State == StateConnected
 	}, 5*time.Second, 10*time.Millisecond)
@@ -224,8 +258,7 @@ func TestConnector_StopsWhenCancelled(t *testing.T) {
 	cancel()
 
 	select {
-	case err := <-runErr:
-		assert.NoError(t, err)
+	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("connector didn't stop after the context was cancelled")
 	}
@@ -234,8 +267,10 @@ func TestConnector_StopsWhenCancelled(t *testing.T) {
 }
 
 // newTestConnector creates a connector to the hub with short retry intervals. It adds the machine to the hub if
-// known is true.
-func newTestConnector(t *testing.T, hub *tunneltest.Hub, known bool, server *grpc.Server) *Connector {
+// known is true. The director can be nil if the hub doesn't call the machine.
+func newTestConnector(
+	t *testing.T, hub *tunneltest.Hub, known bool, director proxy.StreamDirector,
+) *connector {
 	t.Helper()
 
 	priv, pub, err := network.NewMachineKeys()
@@ -244,12 +279,12 @@ func newTestConnector(t *testing.T, hub *tunneltest.Hub, known bool, server *grp
 		hub.AddMachine(clusterID, machineID, pub)
 	}
 
-	connector, err := NewConnector(Config{
+	connector, err := newConnector(config{
 		Endpoint:   hub.Endpoint(),
 		ClusterID:  clusterID,
 		MachineID:  machineID,
 		PrivateKey: priv,
-	}, server)
+	}, director)
 	require.NoError(t, err)
 	connector.minRetryInterval = 10 * time.Millisecond
 	connector.maxRetryInterval = 50 * time.Millisecond
@@ -258,15 +293,18 @@ func newTestConnector(t *testing.T, hub *tunneltest.Hub, known bool, server *grp
 }
 
 // runConnector runs the connector until the test ends.
-func runConnector(t *testing.T, ctx context.Context, connector *Connector) {
+func runConnector(t *testing.T, ctx context.Context, c *connector) {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(ctx)
-	runErr := make(chan error, 1)
-	go func() { runErr <- connector.Run(ctx) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Run(ctx)
+	}()
 	t.Cleanup(func() {
 		cancel()
-		assert.NoError(t, <-runErr)
+		<-done
 	})
 }
 
@@ -312,13 +350,13 @@ func newCountingProxy(t *testing.T, target string) *countingProxy {
 	return p
 }
 
-func newClusterServer(t *testing.T) *grpc.Server {
+// newLocalDirector returns a director that routes requests to a fake local machine API.
+func newLocalDirector(t *testing.T) proxy.StreamDirector {
 	t.Helper()
 
-	server := grpc.NewServer()
-	pb.RegisterClusterServer(server, &fakeCluster{})
-	t.Cleanup(server.Stop)
-	return server
+	director := apiproxy.NewDirector(serveLocalMachineAPI(t), 0, nil)
+	t.Cleanup(director.Close)
+	return director.Director
 }
 
 // serveLocalMachineAPI serves a fake machine API on a Unix socket and returns the socket path.

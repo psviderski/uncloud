@@ -8,7 +8,6 @@ import (
 
 	"github.com/psviderski/uncloud/api/pb"
 	"github.com/psviderski/uncloud/hub/tunnel/tunneltest"
-	apiproxy "github.com/psviderski/uncloud/internal/machine/api/proxy"
 	"github.com/psviderski/uncloud/internal/machine/network"
 	"github.com/psviderski/uncloud/internal/machine/store"
 	"github.com/stretchr/testify/assert"
@@ -142,12 +141,9 @@ func newTestController(
 		hub.AddMachine(id, machineID, pub)
 	}
 
-	director := apiproxy.NewDirector(serveLocalMachineAPI(t), 0, nil)
-	t.Cleanup(director.Close)
-
 	events := make(chan store.HubConnectionEvent)
 	subscriber := fakeSubscriber{current: current, events: events}
-	return NewController(subscriber, machineID, priv, director.Director), events
+	return NewController(subscriber, machineID, priv, newLocalDirector(t)), events
 }
 
 // runController runs the controller in the background and returns the channel that receives the result of Run.

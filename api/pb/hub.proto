@@ -5,6 +5,7 @@ package api;
 option go_package = "github.com/psviderski/uncloud/api/pb";
 
 import "api/pb/machine.proto";
+import "google/protobuf/duration.proto";
 
 // Hub is the API that Uncloud Hub serves to cluster machines. Machines only make outbound calls to Hub. Hub calls
 // the Uncloud API on machines through the tunnels they open.
@@ -18,7 +19,7 @@ service Hub {
   // Tunnel opens a reverse tunnel from a machine to Hub. The machine authenticates with its WireGuard key in
   // a handshake: it sends hello, Hub replies with a challenge, the machine sends a proof, and Hub replies with
   // accepted. After that, both sides only send data messages that carry a gRPC connection where Hub is the client
-  // and the machine serves the Uncloud API.
+  // and the machine serves the Uncloud API. Hub pings the machine through the tunnel when it's idle.
   //
   // Hub ends the stream with Unauthenticated if it doesn't know the machine or the proof is invalid.
   rpc Tunnel(stream TunnelMessage) returns (stream TunnelMessage);
@@ -72,4 +73,8 @@ message TunnelProof {
 }
 
 // TunnelAccepted confirms that Hub authenticated the machine and the tunnel is open.
-message TunnelAccepted {}
+message TunnelAccepted {
+  // How long the tunnel can be idle before Hub pings the machine through it. It's required and must be positive.
+  // So the machine hears from Hub at least this often, and can tell that the tunnel is dead when it doesn't.
+  google.protobuf.Duration keepalive_interval = 1;
+}

@@ -73,7 +73,7 @@ func timestampOrNil(t time.Time) *timestamppb.Timestamp {
 }
 
 // Controller keeps a tunnel from the machine to Hub open while the cluster is connected to Hub. It serves Hub requests
-// from the tunnel with a read-only API server, see NewAPIServer.
+// from the tunnel with a read-only API server, see newAPIServer.
 type Controller struct {
 	connections ConnectionSubscriber
 	machineID   string
@@ -204,18 +204,12 @@ func (c *Controller) handleConnection(ctx context.Context, e store.HubConnection
 	}
 
 	slog.Info("Cluster is connected to Hub, opening tunnel.", "endpoint", conn.Endpoint, "cluster_id", conn.ClusterID)
-	server := NewAPIServer(c.director)
-	defer func() {
-		server.Stop()
-		slog.Info("API server for Hub stopped.", "endpoint", conn.Endpoint, "cluster_id", conn.ClusterID)
-	}()
-
-	connector, err := NewConnector(Config{
+	connector, err := newConnector(config{
 		Endpoint:   conn.Endpoint,
 		ClusterID:  conn.ClusterID,
 		MachineID:  c.machineID,
 		PrivateKey: c.privateKey,
-	}, server)
+	}, c.director)
 	if err != nil {
 		c.setStatus(conn, Status{State: StateFailed, Since: now, LastError: err, LastErrorAt: now})
 		slog.Error("Failed to start tunnel to Hub.",
@@ -230,9 +224,6 @@ func (c *Controller) handleConnection(ctx context.Context, e store.HubConnection
 		}
 	}
 
-	if err = connector.Run(ctx); err != nil {
-		now = time.Now()
-		c.setStatus(conn, Status{State: StateFailed, Since: now, LastError: err, LastErrorAt: now})
-		slog.Error("Tunnel to Hub stopped.", "endpoint", conn.Endpoint, "cluster_id", conn.ClusterID, "err", err)
-	}
+	connector.Run(ctx)
+	slog.Info("Stopped the tunnel to Hub.", "endpoint", conn.Endpoint, "cluster_id", conn.ClusterID)
 }

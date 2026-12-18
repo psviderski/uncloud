@@ -6,10 +6,10 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestNewAPIServer_NoRegisteredServices(t *testing.T) {
+func TestAPIServer_NoRegisteredServices(t *testing.T) {
 	t.Parallel()
 
-	server := NewAPIServer(nil)
+	server := newAPIServer(nil)
 	t.Cleanup(server.Stop)
 
 	// The allowlist is a stream interceptor that unary methods of registered services would skip, so all requests

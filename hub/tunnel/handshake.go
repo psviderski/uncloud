@@ -16,6 +16,7 @@ import (
 	"github.com/psviderski/uncloud/api/pb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 const (
@@ -69,7 +70,7 @@ func Open(ctx context.Context, client pb.HubClient, creds Credentials) (*Conn, e
 
 	// Cancel the stream if Hub doesn't complete the handshake in time.
 	timer := time.AfterFunc(handshakeTimeout, cancel)
-	err = machineHandshake(stream, priv, creds)
+	keepaliveInterval, err := machineHandshake(stream, priv, creds)
 	// The timer has cancelled the stream if it can't be stopped, even if the handshake has just completed.
 	if !timer.Stop() {
 		cancel()
@@ -80,53 +81,62 @@ func Open(ctx context.Context, client pb.HubClient, creds Credentials) (*Conn, e
 		return nil, err
 	}
 
-	return newConn(stream, cancel, Addr(creds.MachineID), hubAddr), nil
+	return newConn(stream, cancel, Addr(creds.MachineID), hubAddr, keepaliveInterval), nil
 }
 
-func machineHandshake(stream pb.Hub_TunnelClient, priv *ecdh.PrivateKey, creds Credentials) error {
+// machineHandshake authenticates the machine to Hub and returns the keepalive interval that Hub chose for the tunnel.
+func machineHandshake(
+	stream pb.Hub_TunnelClient, priv *ecdh.PrivateKey, creds Credentials,
+) (keepaliveInterval time.Duration, err error) {
 	hello := &pb.TunnelMessage{Message: &pb.TunnelMessage_Hello{Hello: &pb.TunnelHello{
 		ClusterId: creds.ClusterID,
 		MachineId: creds.MachineID,
 	}}}
-	if err := stream.Send(hello); err != nil {
-		return machineSendError(stream, err)
+	if err = stream.Send(hello); err != nil {
+		return 0, machineSendError(stream, err)
 	}
 
 	msg, err := machineRecv(stream)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	challenge := msg.GetChallenge()
 	if challenge == nil {
-		return errors.New("unexpected message from Hub: expected challenge")
+		return 0, errors.New("unexpected message from Hub: expected challenge")
 	}
 	challengeKey, err := ecdh.X25519().NewPublicKey(challenge.PublicKey)
 	if err != nil {
-		return fmt.Errorf("invalid challenge key from Hub: %w", err)
+		return 0, fmt.Errorf("invalid challenge key from Hub: %w", err)
 	}
 	shared, err := priv.ECDH(challengeKey)
 	if err != nil {
-		return fmt.Errorf("invalid challenge key from Hub: %w", err)
+		return 0, fmt.Errorf("invalid challenge key from Hub: %w", err)
 	}
 	hmac, err := computeHMAC(shared, creds.ClusterID, creds.MachineID, priv.PublicKey().Bytes(), challenge.PublicKey)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	proof := &pb.TunnelMessage{Message: &pb.TunnelMessage_Proof{Proof: &pb.TunnelProof{Hmac: hmac}}}
 	if err = stream.Send(proof); err != nil {
-		return machineSendError(stream, err)
+		return 0, machineSendError(stream, err)
 	}
 
 	msg, err = machineRecv(stream)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if msg.GetAccepted() == nil {
-		return errors.New("unexpected message from Hub: expected accepted")
+	accepted := msg.GetAccepted()
+	if accepted == nil {
+		return 0, errors.New("unexpected message from Hub: expected accepted")
+	}
+	// The machine couldn't tell when the tunnel is dead without the interval.
+	keepaliveInterval = accepted.KeepaliveInterval.AsDuration()
+	if keepaliveInterval <= 0 {
+		return 0, errors.New("unexpected message from Hub: accepted has no keepalive interval")
 	}
 
-	return nil
+	return keepaliveInterval, nil
 }
 
 // machineRecv receives a handshake message and reports a stream that Hub ended without an error as an error.
@@ -150,7 +160,17 @@ func machineSendError(stream pb.Hub_TunnelClient, err error) error {
 // Accept authenticates the machine that opens a tunnel stream and returns the tunnel connection for a Hub gRPC
 // client. Hub should call it in its Tunnel handler, which must return once the connection's Done channel is closed.
 // The returned error is a gRPC status error that the handler can return as is.
-func Accept(stream pb.Hub_TunnelServer, resolve KeyResolver) (*Conn, Machine, error) {
+//
+// keepaliveInterval is how long the tunnel can be idle before Hub pings the machine through it, at least
+// minKeepaliveInterval. Accept tells it to the machine, and NewAPIConn pings the machine accordingly.
+func Accept(
+	stream pb.Hub_TunnelServer, resolve KeyResolver, keepaliveInterval time.Duration,
+) (*Conn, Machine, error) {
+	if keepaliveInterval < minKeepaliveInterval {
+		return nil, Machine{}, status.Errorf(codes.Internal, "keepalive interval %s is shorter than the minimum %s",
+			keepaliveInterval, minKeepaliveInterval)
+	}
+
 	ctx, cancel := context.WithTimeout(stream.Context(), handshakeTimeout)
 	defer cancel()
 
@@ -162,7 +182,7 @@ func Accept(stream pb.Hub_TunnelServer, resolve KeyResolver) (*Conn, Machine, er
 	// The goroutine exits when the handler returns and the stream ends.
 	resultCh := make(chan result, 1)
 	go func() {
-		m, err := hubHandshake(ctx, stream, resolve)
+		m, err := hubHandshake(ctx, stream, resolve, keepaliveInterval)
 		resultCh <- result{machine: m, err: err}
 	}()
 
@@ -171,7 +191,7 @@ func Accept(stream pb.Hub_TunnelServer, resolve KeyResolver) (*Conn, Machine, er
 		if r.err != nil {
 			return nil, Machine{}, r.err
 		}
-		return newConn(stream, nil, hubAddr, Addr(r.machine.MachineID)), r.machine, nil
+		return newConn(stream, nil, hubAddr, Addr(r.machine.MachineID), keepaliveInterval), r.machine, nil
 	case <-ctx.Done():
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, Machine{}, status.Error(codes.DeadlineExceeded, "tunnel handshake timed out")
@@ -180,7 +200,9 @@ func Accept(stream pb.Hub_TunnelServer, resolve KeyResolver) (*Conn, Machine, er
 	}
 }
 
-func hubHandshake(ctx context.Context, stream pb.Hub_TunnelServer, resolve KeyResolver) (Machine, error) {
+func hubHandshake(
+	ctx context.Context, stream pb.Hub_TunnelServer, resolve KeyResolver, keepaliveInterval time.Duration,
+) (Machine, error) {
 	msg, err := stream.Recv()
 	if err != nil {
 		return Machine{}, err
@@ -237,7 +259,9 @@ func hubHandshake(ctx context.Context, stream pb.Hub_TunnelServer, resolve KeyRe
 		return Machine{}, errUnauthenticated
 	}
 
-	accepted := &pb.TunnelMessage{Message: &pb.TunnelMessage_Accepted{Accepted: &pb.TunnelAccepted{}}}
+	accepted := &pb.TunnelMessage{Message: &pb.TunnelMessage_Accepted{Accepted: &pb.TunnelAccepted{
+		KeepaliveInterval: durationpb.New(keepaliveInterval),
+	}}}
 	if err = stream.Send(accepted); err != nil {
 		return Machine{}, err
 	}

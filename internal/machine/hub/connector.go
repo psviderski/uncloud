@@ -13,6 +13,7 @@ import (
 	"github.com/cenkalti/backoff/v4"
 	"github.com/psviderski/uncloud/hub/tunnel"
 	"github.com/psviderski/uncloud/internal/secret"
+	"github.com/siderolabs/grpc-proxy/proxy"
 	"google.golang.org/grpc"
 )
 
@@ -21,8 +22,8 @@ const (
 	defaultMaxRetryInterval = time.Minute
 )
 
-// Config configures a Connector.
-type Config struct {
+// config configures a connector.
+type config struct {
 	// Endpoint is the Hub gRPC API endpoint that the machine opens tunnels to. An https endpoint uses TLS with
 	// the system root certificates. An http endpoint uses plaintext and is only meant for development.
 	Endpoint  string
@@ -80,11 +81,11 @@ func (s Status) next(state State, now time.Time, err error, retryAt time.Time) S
 	return s
 }
 
-// Connector keeps a tunnel from the machine to Hub open and serves Hub requests from it.
-type Connector struct {
+// connector keeps a tunnel from the machine to Hub open and serves Hub requests from it.
+type connector struct {
 	endpoint string
 	creds    tunnel.Credentials
-	server   *grpc.Server
+	director proxy.StreamDirector
 
 	minRetryInterval time.Duration
 	maxRetryInterval time.Duration
@@ -96,27 +97,26 @@ type Connector struct {
 	onStatus func(Status)
 }
 
-// NewConnector creates a Connector that serves Hub requests from the tunnel with the server, for example the one
-// returned by NewAPIServer. The caller owns the server and should stop it after Run returns.
-func NewConnector(config Config, server *grpc.Server) (*Connector, error) {
-	if _, _, err := parseEndpoint(config.Endpoint); err != nil {
+// newConnector creates a connector that routes Hub requests from the tunnel with the director, see newAPIServer.
+func newConnector(cfg config, director proxy.StreamDirector) (*connector, error) {
+	if _, _, err := parseEndpoint(cfg.Endpoint); err != nil {
 		return nil, err
 	}
-	if config.ClusterID == "" || config.MachineID == "" {
+	if cfg.ClusterID == "" || cfg.MachineID == "" {
 		return nil, errors.New("cluster and machine IDs must be set")
 	}
-	if _, err := ecdh.X25519().NewPrivateKey(config.PrivateKey); err != nil {
+	if _, err := ecdh.X25519().NewPrivateKey(cfg.PrivateKey); err != nil {
 		return nil, fmt.Errorf("invalid WireGuard private key: %w", err)
 	}
 
-	return &Connector{
-		endpoint: config.Endpoint,
+	return &connector{
+		endpoint: cfg.Endpoint,
 		creds: tunnel.Credentials{
-			ClusterID:  config.ClusterID,
-			MachineID:  config.MachineID,
-			PrivateKey: config.PrivateKey,
+			ClusterID:  cfg.ClusterID,
+			MachineID:  cfg.MachineID,
+			PrivateKey: cfg.PrivateKey,
 		},
-		server:           server,
+		director:         director,
 		minRetryInterval: defaultMinRetryInterval,
 		maxRetryInterval: defaultMaxRetryInterval,
 		status:           Status{State: StateInactive},
@@ -124,31 +124,16 @@ func NewConnector(config Config, server *grpc.Server) (*Connector, error) {
 }
 
 // Status returns the current status of the tunnel.
-func (c *Connector) Status() Status {
+func (c *connector) Status() Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	return c.status
 }
 
-// Run keeps a tunnel to Hub open until ctx is cancelled and serves Hub requests from it. It reopens the tunnel
-// with exponential backoff when it closes or can't be opened. It returns an error only if the server stops serving.
-func (c *Connector) Run(ctx context.Context) error {
-	// The server closes the listener when it stops serving. The connector can't hand it tunnels after that.
-	listener := newConnListener()
-	serveDone := make(chan struct{})
-
-	go func() {
-		defer close(serveDone)
-		if sErr := c.server.Serve(listener); sErr != nil && !errors.Is(sErr, net.ErrClosed) {
-			slog.Error("API server for Hub failed.", "err", sErr)
-		}
-	}()
-	defer func() {
-		listener.Close()
-		<-serveDone
-	}()
-
+// Run keeps a tunnel to Hub open until ctx is cancelled and serves Hub requests from it. It reopens the tunnel with
+// exponential backoff when it closes or can't be opened.
+func (c *connector) Run(ctx context.Context) {
 	defer c.setStatus(StateInactive, nil, time.Time{})
 
 	boff := backoff.NewExponentialBackOff(
@@ -159,56 +144,50 @@ func (c *Connector) Run(ctx context.Context) error {
 	for {
 		c.setStatus(StateConnecting, nil, time.Time{})
 		conn, err := c.open(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
+		msg := "Failed to open tunnel to Hub."
+		if err == nil {
+			opened := time.Now()
+			c.setStatus(StateConnected, nil, time.Time{})
+			slog.Info("Tunnel to Hub opened.", "endpoint", c.endpoint)
 
-			wait := boff.NextBackOff()
-			c.setStatus(StateRetrying, err, time.Now().Add(wait))
-			slog.Warn("Failed to open tunnel to Hub.", "endpoint", c.endpoint, "retry_in", wait, "err", err)
-			if !sleep(ctx, wait) {
-				return nil
-			}
-			continue
-		}
-
-		boff.Reset()
-		c.setStatus(StateConnected, nil, time.Time{})
-		slog.Info("Tunnel to Hub opened.", "endpoint", c.endpoint)
-
-		if err = listener.push(ctx, conn); err != nil {
-			conn.Close()
-			if ctx.Err() != nil {
-				return nil
-			}
-			return fmt.Errorf("API server for Hub stopped serving: %w", err)
-		}
-
-		select {
-		case <-conn.Done():
-		case <-ctx.Done():
 			// TODO: Gracefully stop the server with a timeout before closing the tunnel so that in-flight Hub
 			//  requests can complete. It's only worth it on daemon shutdown, and once Hub can call methods that
 			//  change state or take long. A disconnect from Hub should still cut off Hub immediately.
-			conn.Close()
-			return nil
+			err = tunnel.ServeAPI(conn, c.newServer)
+			if errors.Is(err, net.ErrClosed) {
+				// Only the server closes the connection of an open tunnel. It does when Hub doesn't reply to a ping
+				// in time.
+				err = errors.New("Hub stopped responding through the tunnel")
+			}
+			err = fmt.Errorf("tunnel closed: %w", err)
+			msg = "Tunnel to Hub closed."
+			// Hub may keep closing tunnels right after accepting them, for example when its database is down. So only
+			// a tunnel that stayed open for a while makes the machine retry quickly again.
+			if time.Since(opened) > c.maxRetryInterval {
+				boff.Reset()
+			}
+		}
+		// Cancelling ctx also ends the open tunnel.
+		if ctx.Err() != nil {
+			return
 		}
 
-		err = fmt.Errorf("tunnel closed: %w", conn.Err())
-		// Wait before reopening to avoid a tight loop if Hub keeps closing tunnels right after accepting them.
 		wait := boff.NextBackOff()
 		c.setStatus(StateRetrying, err, time.Now().Add(wait))
-		slog.Warn("Tunnel to Hub closed.", "endpoint", c.endpoint, "retry_in", wait, "err", err)
+		slog.Warn(msg, "endpoint", c.endpoint, "retry_in", wait, "err", err)
 		if !sleep(ctx, wait) {
-			return nil
+			return
 		}
 	}
 }
 
-// open opens a tunnel to Hub over a new client connection that closes when the tunnel ends. The API server ends the
-// tunnel when Hub stops answering its pings, see NewAPIServer.
-func (c *Connector) open(ctx context.Context) (*tunnel.Conn, error) {
+// newServer creates the API server for a tunnel with the given options.
+func (c *connector) newServer(opts ...grpc.ServerOption) *grpc.Server {
+	return newAPIServer(c.director, opts...)
+}
+
+// open opens a tunnel to Hub over a new client connection that closes when the tunnel ends.
+func (c *connector) open(ctx context.Context) (*tunnel.Conn, error) {
 	client, err := NewClient(c.endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("create Hub client: %w", err)
@@ -228,7 +207,7 @@ func (c *Connector) open(ctx context.Context) (*tunnel.Conn, error) {
 	return conn, nil
 }
 
-func (c *Connector) setStatus(state State, err error, retryAt time.Time) {
+func (c *connector) setStatus(state State, err error, retryAt time.Time) {
 	c.mu.Lock()
 	c.status = c.status.next(state, time.Now(), err, retryAt)
 	status := c.status

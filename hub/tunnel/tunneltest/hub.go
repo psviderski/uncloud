@@ -10,6 +10,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/psviderski/uncloud/api/pb"
 	"github.com/psviderski/uncloud/hub/tunnel"
@@ -18,6 +19,9 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
+
+// keepaliveInterval is how long a tunnel can be idle before the Hub pings the machine through it.
+const keepaliveInterval = 30 * time.Second
 
 // Hub is a fake Hub that serves tunnels over plaintext gRPC. It authenticates machines added with AddMachine or
 // connected with ConnectCluster. Like Hub, it accepts an unknown machine if another machine of the same cluster with
@@ -213,7 +217,7 @@ func (h *Hub) ConnectCluster(_ context.Context, req *pb.ConnectClusterRequest) (
 
 // Tunnel implements pb.HubServer.
 func (h *Hub) Tunnel(stream pb.Hub_TunnelServer) error {
-	conn, m, err := tunnel.Accept(stream, h.resolveKey)
+	conn, m, err := tunnel.Accept(stream, h.resolveKey, keepaliveInterval)
 	if err != nil {
 		return err
 	}

@@ -3,8 +3,6 @@ package tunnel_test
 import (
 	"context"
 	"fmt"
-	"net"
-	"sync"
 	"testing"
 	"time"
 
@@ -38,7 +36,6 @@ func TestTunnel_HubCallsMachine(t *testing.T) {
 
 	conn, err := tunnel.Open(ctx, hubClient(t, hub.Addr()), creds)
 	require.NoError(t, err)
-	t.Cleanup(func() { conn.Close() })
 
 	// Serve enough machines for the response to span many data messages.
 	cluster := &fakeCluster{}
@@ -125,13 +122,12 @@ func TestNewAPIConn_ConnectsBeforeFirstCall(t *testing.T) {
 
 	conn, err := tunnel.Open(ctx, hubClient(t, hub.Addr()), creds)
 	require.NoError(t, err)
-	t.Cleanup(func() { conn.Close() })
 	serveConn(t, conn, &fakeCluster{})
 
 	cc, err := hub.APIConn(ctx, machineID)
 	require.NoError(t, err)
 
-	// The machine pings Hub only on an established connection, so it mustn't wait for the first call.
+	// Hub pings the machine only on an established connection, so it mustn't wait for the first call.
 	assert.Eventually(t, func() bool {
 		return cc.GetState() == connectivity.Ready
 	}, 5*time.Second, 10*time.Millisecond)
@@ -212,7 +208,6 @@ func TestFakeHub_LearnsMachineFromClusterTunnel(t *testing.T) {
 
 	conn, err := tunnel.Open(ctx, client, creds)
 	require.NoError(t, err)
-	t.Cleanup(func() { conn.Close() })
 	serveConn(t, conn, &fakeCluster{machines: []*pb.MachineMember{
 		{Machine: &pb.MachineInfo{Id: "machine-2", Network: &pb.NetworkConfig{PublicKey: newPub}}},
 	}})
@@ -261,14 +256,15 @@ func hubClient(t *testing.T, addr string) pb.HubClient {
 }
 
 // serveConn serves the fake cluster API on the machine end of the tunnel.
-func serveConn(t *testing.T, conn net.Conn, cluster *fakeCluster) {
+func serveConn(t *testing.T, conn *tunnel.Conn, cluster *fakeCluster) {
 	t.Helper()
 
-	server := grpc.NewServer()
-	pb.RegisterClusterServer(server, cluster)
-	go server.Serve(newOneConnListener(conn))
-
-	t.Cleanup(server.Stop)
+	go tunnel.ServeAPI(conn, func(opts ...grpc.ServerOption) *grpc.Server {
+		server := grpc.NewServer(opts...)
+		pb.RegisterClusterServer(server, cluster)
+		return server
+	})
+	t.Cleanup(func() { conn.Close() })
 }
 
 type fakeCluster struct {
@@ -278,35 +274,4 @@ type fakeCluster struct {
 
 func (f *fakeCluster) ListMachines(context.Context, *emptypb.Empty) (*pb.ListMachinesResponse, error) {
 	return &pb.ListMachinesResponse{Machines: f.machines}, nil
-}
-
-// oneConnListener accepts a single connection and then blocks until it's closed.
-type oneConnListener struct {
-	conns  chan net.Conn
-	closed chan struct{}
-	once   sync.Once
-}
-
-func newOneConnListener(conn net.Conn) *oneConnListener {
-	l := &oneConnListener{conns: make(chan net.Conn, 1), closed: make(chan struct{})}
-	l.conns <- conn
-	return l
-}
-
-func (l *oneConnListener) Accept() (net.Conn, error) {
-	select {
-	case conn := <-l.conns:
-		return conn, nil
-	case <-l.closed:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *oneConnListener) Close() error {
-	l.once.Do(func() { close(l.closed) })
-	return nil
-}
-
-func (l *oneConnListener) Addr() net.Addr {
-	return tunnel.Addr("machine")
 }

@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/psviderski/uncloud/api/pb"
 	grpcnetconn "github.com/unlabs-dev/go-grpc-net-conn"
@@ -34,18 +35,29 @@ func (a Addr) String() string {
 // Conn is a net.Conn over a tunnel stream after a successful handshake. Done and Err report when and why it ended.
 // On the machine side, Close cancels the tunnel stream. On the Hub side, Close closes Done so the Tunnel handler can
 // return and end the stream.
-type Conn = grpcnetconn.Conn
+type Conn struct {
+	*grpcnetconn.Conn
 
-func newConn(stream grpc.Stream, cancel context.CancelFunc, local, remote Addr) *Conn {
+	// keepaliveInterval is how long the tunnel can be idle before Hub pings the machine through it. Hub chooses it and
+	// tells the machine in the handshake, so both ends of the tunnel have the same one.
+	keepaliveInterval time.Duration
+}
+
+func newConn(
+	stream grpc.Stream, cancel context.CancelFunc, local, remote Addr, keepaliveInterval time.Duration,
+) *Conn {
 	return &Conn{
-		Stream:   stream,
-		Request:  &pb.TunnelMessage{},
-		Response: &pb.TunnelMessage{},
-		Encode:   grpcnetconn.ChunkedEncoder(encodeData, maxDataSize),
-		Decode:   decodeData,
-		Cancel:   cancel,
-		Local:    local,
-		Remote:   remote,
+		Conn: &grpcnetconn.Conn{
+			Stream:   stream,
+			Request:  &pb.TunnelMessage{},
+			Response: &pb.TunnelMessage{},
+			Encode:   grpcnetconn.ChunkedEncoder(encodeData, maxDataSize),
+			Decode:   decodeData,
+			Cancel:   cancel,
+			Local:    local,
+			Remote:   remote,
+		},
+		keepaliveInterval: keepaliveInterval,
 	}
 }
 

@@ -38,7 +38,7 @@ type HubClient interface {
 	// Tunnel opens a reverse tunnel from a machine to Hub. The machine authenticates with its WireGuard key in
 	// a handshake: it sends hello, Hub replies with a challenge, the machine sends a proof, and Hub replies with
 	// accepted. After that, both sides only send data messages that carry a gRPC connection where Hub is the client
-	// and the machine serves the Uncloud API.
+	// and the machine serves the Uncloud API. Hub pings the machine through the tunnel when it's idle.
 	//
 	// Hub ends the stream with Unauthenticated if it doesn't know the machine or the proof is invalid.
 	Tunnel(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[TunnelMessage, TunnelMessage], error)
@@ -90,7 +90,7 @@ type HubServer interface {
 	// Tunnel opens a reverse tunnel from a machine to Hub. The machine authenticates with its WireGuard key in
 	// a handshake: it sends hello, Hub replies with a challenge, the machine sends a proof, and Hub replies with
 	// accepted. After that, both sides only send data messages that carry a gRPC connection where Hub is the client
-	// and the machine serves the Uncloud API.
+	// and the machine serves the Uncloud API. Hub pings the machine through the tunnel when it's idle.
 	//
 	// Hub ends the stream with Unauthenticated if it doesn't know the machine or the proof is invalid.
 	Tunnel(grpc.BidiStreamingServer[TunnelMessage, TunnelMessage]) error
