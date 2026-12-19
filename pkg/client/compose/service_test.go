@@ -1010,6 +1010,88 @@ services:
 	}
 }
 
+func TestServiceSpecFromCompose_Networks(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name             string
+		composeYAML      string
+		expectedNetworks []string
+	}{
+		{
+			name: "no networks",
+			composeYAML: `
+services:
+  web:
+    image: nginx
+`,
+		},
+		{
+			name: "default network only",
+			composeYAML: `
+services:
+  web:
+    image: nginx
+    networks:
+      - default
+`,
+		},
+		{
+			name: "named network",
+			composeYAML: `
+services:
+  web:
+    image: nginx
+    networks: [muienet]
+networks:
+  muienet:
+`,
+			expectedNetworks: []string{"muienet"},
+		},
+		{
+			name: "multiple networks sorted",
+			composeYAML: `
+services:
+  web:
+    image: nginx
+    networks:
+      - frontend
+      - backend
+networks:
+  frontend:
+  backend:
+`,
+			expectedNetworks: []string{"backend", "frontend"},
+		},
+		{
+			name: "default and named network",
+			composeYAML: `
+services:
+  web:
+    image: nginx
+    networks:
+      - default
+      - muienet
+networks:
+  muienet:
+`,
+			expectedNetworks: []string{"default", "muienet"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project, err := LoadProjectFromContent(context.Background(), tt.composeYAML)
+			require.NoError(t, err)
+
+			spec, err := ServiceSpecFromCompose(project, "web")
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.expectedNetworks, spec.Container.Networks)
+		})
+	}
+}
+
 func TestServiceSpecFromCompose_InvalidServiceLabels(t *testing.T) {
 	t.Parallel()
 

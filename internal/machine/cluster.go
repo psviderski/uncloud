@@ -22,6 +22,7 @@ import (
 	"github.com/psviderski/uncloud/internal/machine/firewall"
 	"github.com/psviderski/uncloud/internal/machine/hub"
 	"github.com/psviderski/uncloud/internal/machine/metrics"
+	"github.com/psviderski/uncloud/internal/machine/netpolicy"
 	"github.com/psviderski/uncloud/internal/machine/network"
 	"github.com/psviderski/uncloud/internal/machine/store"
 	"github.com/psviderski/unregistry"
@@ -61,6 +62,7 @@ type clusterController struct {
 	// clusterReady is signalled when the cluster controller has finished initializing all components.
 	clusterReady    chan<- struct{}
 	caddyconfigCtrl *caddyconfig.Controller
+	netpolicyCtrl   *netpolicy.Controller
 
 	// dnsServer is the embedded internal DNS server for the cluster listening on the machine IP.
 	dnsServer   *dns.Server
@@ -114,6 +116,7 @@ func newClusterController(
 		syncMachineTrigger: make(chan struct{}, 1),
 		clusterReady:       clusterReady,
 		caddyconfigCtrl:    caddyfileCtrl,
+		netpolicyCtrl:      netpolicy.NewController(machine.state.ID, store),
 		dnsServer:          dnsServer,
 		dnsResolver:        dnsResolver,
 		unregistry:         unregistry,
@@ -257,6 +260,14 @@ func (cc *clusterController) Run(ctx context.Context) error {
 		slog.Info("Starting caddyconfig controller.")
 		if err := cc.caddyconfigCtrl.Run(ctx); err != nil {
 			return fmt.Errorf("caddyconfig controller failed: %w", err)
+		}
+		return nil
+	})
+
+	errGroup.Go(func() error {
+		slog.Info("Starting netpolicy controller.")
+		if err := cc.netpolicyCtrl.Run(ctx); err != nil {
+			return fmt.Errorf("netpolicy controller failed: %w", err)
 		}
 		return nil
 	})

@@ -295,6 +295,9 @@ type ContainerSpec struct {
 	Labels map[string]string
 	// LogDriver overrides the default logging driver for the container. Each Docker daemon can have its own default.
 	LogDriver *LogDriver
+	// Networks are the sorted names of the networks the container joins. Only containers sharing a network (and
+	// Caddy) can connect to it. Empty means only the default network, which every container can connect to.
+	Networks []string `json:",omitempty"`
 	// PidMode sets the PID namespace mode for the container. Currently only "" or "host" is supported.
 	PidMode string
 	// Tty allocates a pseudo-TTY and connects the container's standard streams to it.
@@ -418,6 +421,7 @@ func (s *ContainerSpec) Clone() ContainerSpec {
 		}
 		spec.LogDriver = &logDriver
 	}
+	spec.Networks = slices.Clone(s.Networks)
 	if s.Volumes != nil {
 		spec.Volumes = make([]string, len(s.Volumes))
 		copy(spec.Volumes, s.Volumes)
