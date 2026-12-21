@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/psviderski/uncloud/internal/cli"
 	"github.com/psviderski/uncloud/internal/cli/completion"
 	"github.com/psviderski/uncloud/internal/cli/tui"
@@ -152,9 +153,8 @@ func runProxy(ctx context.Context, uncli *cli.CLI, opts proxyOptions) error {
 		},
 	}
 
-	// Prefix the local address with the scheme for common HTTP ports so it becomes control-clickable in most
-	// terminals. We assume plain HTTP since TLS is typically terminated by Caddy in front of the service.
-	fmt.Printf("%s%s → %s (%s%s%s)\n", schemeForPort(opts.remotePort), p.Listener.Addr().String(),
+	// Print with lipgloss to strip the hyperlink and styles when stdout isn't a terminal.
+	lipgloss.Printf("%s → %s (%s%s%s)\n", formatLocalAddress(p.Listener.Addr().String(), opts.remotePort),
 		remoteAddr, opts.service, tui.Faint.Render("/"), containerID)
 
 	if err = p.Run(ctx); err != nil {
@@ -163,13 +163,41 @@ func runProxy(ctx context.Context, uncli *cli.CLI, opts proxyOptions) error {
 	return nil
 }
 
-// schemeForPort returns the "http://" URL scheme prefix for the ports most likely to serve plain HTTP,
-// or an empty string otherwise.
-func schemeForPort(port int) string {
+// formatLocalAddress formats the local proxy address as a terminal hyperlink (OSC 8) to a URL with the scheme of
+// the protocol likely served on the remote port, so the address is clickable in modern terminals.
+func formatLocalAddress(addr string, remotePort int) string {
+	url := urlScheme(remotePort) + "://" + addr
+	return lipgloss.NewStyle().Hyperlink(url).Render(addr)
+}
+
+// urlScheme returns the URL scheme of the protocol commonly served on the port, or "http" for unknown ports.
+func urlScheme(port int) string {
 	switch port {
-	case 80, 3000, 8000, 8080, 8081, 8888, 9090:
-		return "http://"
+	case 21:
+		return "ftp"
+	case 22:
+		return "ssh"
+	case 443, 8443, 9443:
+		return "https"
+	case 1883:
+		return "mqtt"
+	case 3306:
+		return "mysql"
+	case 4222:
+		return "nats"
+	case 5432:
+		return "postgres"
+	case 5672:
+		return "amqp"
+	case 5900:
+		return "vnc"
+	case 6379:
+		return "redis"
+	case 27017:
+		return "mongodb"
 	default:
-		return ""
+		// Most services proxied on other ports are web apps, admin UIs, or APIs. TLS for them is usually terminated
+		// by Caddy in front of the service, so they serve plain HTTP.
+		return "http"
 	}
 }
