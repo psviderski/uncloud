@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,10 +18,12 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/containerd/errdefs"
+	"github.com/containerd/platforms"
 	"github.com/docker/compose/v2/pkg/progress"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/api/types/versions"
 	dockerclient "github.com/docker/docker/client"
 	"github.com/docker/docker/pkg/jsonmessage"
 	"github.com/docker/docker/pkg/stringid"
@@ -195,7 +198,8 @@ type PushImageOptions struct {
 }
 
 // PushImage pushes a local Docker image to the specified machines. If no machines are specified,
-// it pushes to the machine the client is connected to.
+// it pushes to the machine the client is connected to. Machines that cannot run the image platform
+// are skipped with a warning. An error is returned when every target machine is incompatible.
 func (cli *Client) PushImage(ctx context.Context, image string, opts PushImageOptions) error {
 	dockerCliWrapped, err := dockerclient.NewClientWithOpts(dockerclient.FromEnv,
 		dockerclient.WithAPIVersionNegotiation())
@@ -205,13 +209,11 @@ func (cli *Client) PushImage(ctx context.Context, image string, opts PushImageOp
 	dockerCli := &docker.Client{Client: dockerCliWrapped}
 	defer dockerCli.Close()
 
-	// Check if Docker image exists locally.
-	if _, err = dockerCli.ImageInspect(ctx, image); err != nil {
-		if errdefs.IsNotFound(err) {
-			return fmt.Errorf("image '%s' not found locally", image)
-		}
-		return fmt.Errorf("inspect image '%s' locally: %w", image, err)
+	inspect, err := inspectLocalImage(ctx, dockerCli, image)
+	if err != nil {
+		return err
 	}
+	imagePlatforms := localImagePlatforms(inspect, opts.Platform)
 
 	// Get the machine info for the specified machines or the connected machine if none are specified.
 	var machines []*pb.MachineInfo
@@ -251,12 +253,15 @@ func (cli *Client) PushImage(ctx context.Context, image string, opts PushImageOp
 		machines = append(machines, mm.Machine)
 	}
 
-	// Push image to all specified machines.
+	// Push the image only to machines that can run it. Incompatible machines are reported and skipped.
+	machines, err = filterCompatibleMachines(ctx, image, machines, imagePlatforms)
+	if err != nil {
+		return err
+	}
+
 	var wg sync.WaitGroup
 	errCh := make(chan error, len(machines))
 
-	// TODO: detect the target machine platform and figure out how to handle scenarios when local and target
-	//  platforms differ.
 	for _, m := range machines {
 		wg.Go(func() {
 			if err := cli.pushImageToMachine(ctx, dockerCli, image, m, opts.Platform); err != nil {
@@ -276,6 +281,168 @@ func (cli *Client) PushImage(ctx context.Context, image string, opts PushImageOp
 	return errors.Join(errs...)
 }
 
+// imageInspectManifestsMinAPI is the Docker Engine API version that accepts the image inspect manifests option.
+const imageInspectManifestsMinAPI = "1.48"
+
+// dockerAPISupportsImageManifests reports whether a negotiated Docker API version can return image manifests.
+// An empty version means negotiation has not pinned a version yet. Callers should request manifests and fall
+// back when the daemon rejects the option.
+func dockerAPISupportsImageManifests(apiVersion string) bool {
+	return apiVersion == "" || versions.GreaterThanOrEqualTo(apiVersion, imageInspectManifestsMinAPI)
+}
+
+// isManifestsOptionUnsupported reports whether err is the Docker client's rejection of the manifests inspect option.
+func isManifestsOptionUnsupported(err error) bool {
+	return err != nil && strings.Contains(err.Error(), `"manifests" requires API version`)
+}
+
+// inspectLocalImage inspects a local Docker image. Manifests are requested when the daemon API is 1.48 or newer
+// so a multi-platform image reports every available platform. Older daemons are inspected without that option.
+func inspectLocalImage(ctx context.Context, dockerCli *docker.Client, imageName string) (image.InspectResponse, error) {
+	// WithAPIVersionNegotiation is already set on the client. Pin the version first so manifests are requested
+	// only when the daemon can return them. ImageInspect negotiates again before it sends the request.
+	dockerCli.NegotiateAPIVersion(ctx)
+
+	var opts []dockerclient.ImageInspectOption
+	if dockerAPISupportsImageManifests(dockerCli.ClientVersion()) {
+		opts = append(opts, dockerclient.ImageInspectWithManifests(true))
+	}
+
+	inspect, err := dockerCli.ImageInspect(ctx, imageName, opts...)
+	if err != nil && len(opts) > 0 && isManifestsOptionUnsupported(err) {
+		inspect, err = dockerCli.ImageInspect(ctx, imageName)
+	}
+	if err != nil {
+		if errdefs.IsNotFound(err) {
+			return image.InspectResponse{}, fmt.Errorf("image '%s' not found locally", imageName)
+		}
+		return image.InspectResponse{}, fmt.Errorf("inspect image '%s' locally: %w", imageName, err)
+	}
+	return inspect, nil
+}
+
+// localImagePlatforms returns the platforms used to decide which machines can receive the image.
+// A requested platform (from --platform) is used as-is after normalization. Otherwise platforms are
+// collected from available image manifests, falling back to the single-platform OS and architecture
+// when the daemon does not report manifests. The result is deduplicated and sorted.
+func localImagePlatforms(inspect image.InspectResponse, requestedPlatform *ocispec.Platform) []ocispec.Platform {
+	if requestedPlatform != nil {
+		return []ocispec.Platform{platforms.Normalize(*requestedPlatform)}
+	}
+
+	seen := make(map[string]struct{})
+	var plats []ocispec.Platform
+	for _, m := range inspect.Manifests {
+		if m.Kind != image.ManifestKindImage || !m.Available || m.ImageData == nil {
+			continue
+		}
+		// Check before Normalize. An empty OS is rewritten to the host OS by platforms.Normalize.
+		p := m.ImageData.Platform
+		if p.OS == "" || p.Architecture == "" {
+			continue
+		}
+		p = platforms.Normalize(p)
+		key := platforms.Format(p)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		plats = append(plats, p)
+	}
+
+	if len(plats) == 0 && inspect.Os != "" && inspect.Architecture != "" {
+		plats = append(plats, platforms.Normalize(ocispec.Platform{
+			OS:           inspect.Os,
+			Architecture: inspect.Architecture,
+			Variant:      inspect.Variant,
+		}))
+	}
+
+	slices.SortFunc(plats, func(a, b ocispec.Platform) int {
+		return strings.Compare(platforms.Format(a), platforms.Format(b))
+	})
+	return plats
+}
+
+// formatPlatformList formats platforms for progress text and errors. Platforms are already deduplicated
+// and sorted by localImagePlatforms.
+func formatPlatformList(plats []ocispec.Platform) string {
+	formatted := make([]string, len(plats))
+	for i, p := range plats {
+		formatted[i] = platforms.Format(p)
+	}
+	return strings.Join(formatted, ", ")
+}
+
+// machinePlatform returns the normalized linux platform of a machine. ok is false when the architecture
+// is unknown, which callers treat as compatible so a legacy daemon is not skipped.
+func machinePlatform(m *pb.MachineInfo) (ocispec.Platform, bool) {
+	if m == nil || m.Arch == "" {
+		return ocispec.Platform{}, false
+	}
+	return platforms.Normalize(ocispec.Platform{OS: "linux", Architecture: m.Arch}), true
+}
+
+// isImageCompatibleWithMachine reports whether any image platform can run on m.
+// Missing machine architecture or image platforms are treated as compatible.
+// Matching uses platforms.NewMatcher, which compares normalized OS, architecture, and variant.
+// platforms.Normalize maps linux/arm64/v8 to linux/arm64, so that image matches an arm64 machine.
+func isImageCompatibleWithMachine(imagePlatforms []ocispec.Platform, m *pb.MachineInfo) (bool, ocispec.Platform) {
+	machinePlat, known := machinePlatform(m)
+	if !known || len(imagePlatforms) == 0 {
+		return true, machinePlat
+	}
+
+	matcher := platforms.NewMatcher(machinePlat)
+	for _, p := range imagePlatforms {
+		if matcher.Match(p) {
+			return true, machinePlat
+		}
+	}
+	return false, machinePlat
+}
+
+// pushImageEventID is the progress event ID for pushing an image to one machine.
+func pushImageEventID(imageName, machineName string) string {
+	boldStyle := lipgloss.NewStyle().Bold(true)
+	return fmt.Sprintf("Pushing %s to %s", boldStyle.Render(imageName), boldStyle.Render(machineName))
+}
+
+// filterCompatibleMachines returns machines that can run the image. Each incompatible machine gets a
+// warning progress event. When every machine is incompatible, the returned error explains that nothing
+// was pushed. progress.ContextWriter is a no-op when the context has no writer.
+func filterCompatibleMachines(
+	ctx context.Context, imageName string, machines []*pb.MachineInfo, imagePlatforms []ocispec.Platform,
+) ([]*pb.MachineInfo, error) {
+	pw := progress.ContextWriter(ctx)
+	compatible := make([]*pb.MachineInfo, 0, len(machines))
+	for _, m := range machines {
+		ok, machinePlat := isImageCompatibleWithMachine(imagePlatforms, m)
+		if ok {
+			compatible = append(compatible, m)
+			continue
+		}
+
+		machineName := ""
+		if m != nil {
+			machineName = m.Name
+		}
+		pw.Event(progress.Event{
+			ID:         pushImageEventID(imageName, machineName),
+			Status:     progress.Warning,
+			StatusText: "Skipped",
+			Text: fmt.Sprintf("(incompatible platform: image %s, machine %s)",
+				formatPlatformList(imagePlatforms), platforms.Format(machinePlat)),
+		})
+	}
+
+	if len(machines) > 0 && len(compatible) == 0 {
+		return []*pb.MachineInfo{}, fmt.Errorf("image '%s' (%s) is not compatible with any target machine",
+			imageName, formatPlatformList(imagePlatforms))
+	}
+	return compatible, nil
+}
+
 // pushCleanupTimeout is how long removing the temporary resources created for an image push can take.
 const pushCleanupTimeout = 30 * time.Second
 
@@ -289,7 +456,7 @@ func (cli *Client) pushImageToMachine(
 ) error {
 	pw := progress.ContextWriter(ctx)
 	boldStyle := lipgloss.NewStyle().Bold(true)
-	pushEventID := fmt.Sprintf("Pushing %s to %s", boldStyle.Render(imageName), boldStyle.Render(machine.Name))
+	pushEventID := pushImageEventID(imageName, machine.Name)
 
 	// Check the Docker image store type on the target machine.
 	images, err := cli.ListImages(ctx, api.ImageFilter{
