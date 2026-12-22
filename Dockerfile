@@ -54,6 +54,7 @@ ARG CORROSION_VERSION
 # Create system group and user 'uncloud'.
 RUN addgroup -S uncloud && adduser -SHD -h /nonexistent -G uncloud -g "" uncloud
 RUN apk --no-cache add \
+    nftables \
     socat \
     wireguard-tools
 

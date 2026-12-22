@@ -345,9 +345,10 @@ func TestContainerSpec_Clone(t *testing.T) {
 			"FOO": "bar",
 			"BAZ": "qux",
 		},
-		Image:  "nginx:latest",
-		Init:   new(true),
-		Labels: map[string]string{"com.example.team": "web"},
+		Image:    "nginx:latest",
+		Init:     new(true),
+		Labels:   map[string]string{"com.example.team": "web"},
+		Networks: []string{"backend", "frontend"},
 		LogDriver: &LogDriver{
 			Name: "json-file",
 			Options: map[string]string{
@@ -393,6 +394,7 @@ func TestContainerSpec_Clone(t *testing.T) {
 	original.Entrypoint[0] = stringModified
 	original.Env["FOO"] = stringModified
 	original.Labels["com.example.team"] = stringModified
+	original.Networks[0] = stringModified
 	original.LogDriver.Options["max-size"] = stringModified
 	original.Volumes[0] = stringModified
 	original.VolumeMounts[0].ContainerPath = stringModified
@@ -409,6 +411,7 @@ func TestContainerSpec_Clone(t *testing.T) {
 	assert.Equal(t, "ALL", cloned.CapDrop[0])
 	assert.Equal(t, "sh", cloned.Command[0])
 	assert.Equal(t, "web", cloned.Labels["com.example.team"])
+	assert.Equal(t, []string{"backend", "frontend"}, cloned.Networks)
 	assert.Equal(t, "/bin/bash", cloned.Entrypoint[0])
 	assert.Equal(t, "bar", cloned.Env["FOO"])
 	assert.Equal(t, "qux", cloned.Env["BAZ"])
