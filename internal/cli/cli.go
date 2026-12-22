@@ -112,7 +112,7 @@ func (cli *CLI) ConnectClusterWithOptions(ctx context.Context, opts ConnectOptio
 	if len(cli.Config.Contexts) == 0 {
 		return nil, fmt.Errorf(
 			"no cluster contexts found in the Uncloud config (%s). "+
-				"Please initialise a cluster with 'uncloud machine init' first",
+				"Please initialise a cluster with 'uc machine init' first",
 			cli.Config.Path(),
 		)
 	}
