@@ -76,7 +76,7 @@ func TestOpen_NoKeepaliveInterval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		key := newKey(t)
 		client, _ := serveHub(t, func(stream pb.Hub_TunnelServer) error {
-			_, err := hubHandshake(stream.Context(), stream, resolveTo(key), 0)
+			_, _, err := hubHandshake(stream.Context(), stream, resolveTo(key), 0)
 			return err
 		})
 

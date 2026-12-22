@@ -176,14 +176,15 @@ func Accept(
 
 	type result struct {
 		machine Machine
+		rtt     time.Duration
 		err     error
 	}
 	// Receiving from a server stream can't be cancelled, so run the handshake in a goroutine to enforce the timeout.
 	// The goroutine exits when the handler returns and the stream ends.
 	resultCh := make(chan result, 1)
 	go func() {
-		m, err := hubHandshake(ctx, stream, resolve, keepaliveInterval)
-		resultCh <- result{machine: m, err: err}
+		m, rtt, err := hubHandshake(ctx, stream, resolve, keepaliveInterval)
+		resultCh <- result{machine: m, rtt: rtt, err: err}
 	}()
 
 	select {
@@ -191,7 +192,9 @@ func Accept(
 		if r.err != nil {
 			return nil, Machine{}, r.err
 		}
-		return newConn(stream, nil, hubAddr, Addr(r.machine.MachineID), keepaliveInterval), r.machine, nil
+		conn := newConn(stream, nil, hubAddr, Addr(r.machine.MachineID), keepaliveInterval)
+		conn.rtt = r.rtt
+		return conn, r.machine, nil
 	case <-ctx.Done():
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, Machine{}, status.Error(codes.DeadlineExceeded, "tunnel handshake timed out")
@@ -200,16 +203,17 @@ func Accept(
 	}
 }
 
+// hubHandshake authenticates the machine and returns it with the round-trip time from the challenge to the proof.
 func hubHandshake(
 	ctx context.Context, stream pb.Hub_TunnelServer, resolve KeyResolver, keepaliveInterval time.Duration,
-) (Machine, error) {
+) (machine Machine, rtt time.Duration, err error) {
 	msg, err := stream.Recv()
 	if err != nil {
-		return Machine{}, err
+		return Machine{}, 0, err
 	}
 	hello := msg.GetHello()
 	if hello == nil || hello.ClusterId == "" || hello.MachineId == "" {
-		return Machine{}, status.Error(codes.InvalidArgument, "expected hello with cluster and machine IDs")
+		return Machine{}, 0, status.Error(codes.InvalidArgument, "expected hello with cluster and machine IDs")
 	}
 
 	// Continue the handshake for an unknown machine and reject it only after the proof, like an invalid proof.
@@ -217,7 +221,7 @@ func hubHandshake(
 	keyBytes, err := resolve(ctx, hello.ClusterId, hello.MachineId)
 	if err != nil {
 		if !errors.Is(err, ErrUnknownMachine) {
-			return Machine{}, status.Errorf(codes.Unavailable, "resolve machine key: %v", err)
+			return Machine{}, 0, status.Errorf(codes.Unavailable, "resolve machine key: %v", err)
 		}
 	} else if machineKey, err = ecdh.X25519().NewPublicKey(keyBytes); err != nil {
 		machineKey = nil
@@ -225,48 +229,50 @@ func hubHandshake(
 
 	challengeKey, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		return Machine{}, status.Errorf(codes.Internal, "generate challenge key: %v", err)
+		return Machine{}, 0, status.Errorf(codes.Internal, "generate challenge key: %v", err)
 	}
 	challenge := &pb.TunnelMessage{Message: &pb.TunnelMessage_Challenge{Challenge: &pb.TunnelChallenge{
 		PublicKey: challengeKey.PublicKey().Bytes(),
 	}}}
+	challengedAt := time.Now()
 	if err = stream.Send(challenge); err != nil {
-		return Machine{}, err
+		return Machine{}, 0, err
 	}
 
 	msg, err = stream.Recv()
 	if err != nil {
-		return Machine{}, err
+		return Machine{}, 0, err
 	}
+	rtt = time.Since(challengedAt)
 	proof := msg.GetProof()
 	if proof == nil {
-		return Machine{}, status.Error(codes.InvalidArgument, "expected proof")
+		return Machine{}, 0, status.Error(codes.InvalidArgument, "expected proof")
 	}
 	if machineKey == nil {
-		return Machine{}, errUnauthenticated
+		return Machine{}, 0, errUnauthenticated
 	}
 	// ECDH fails for a low-order machine key.
 	shared, err := challengeKey.ECDH(machineKey)
 	if err != nil {
-		return Machine{}, errUnauthenticated
+		return Machine{}, 0, errUnauthenticated
 	}
 	expected, err := computeHMAC(shared, hello.ClusterId, hello.MachineId,
 		machineKey.Bytes(), challengeKey.PublicKey().Bytes())
 	if err != nil {
-		return Machine{}, status.Errorf(codes.Internal, "compute proof: %v", err)
+		return Machine{}, 0, status.Errorf(codes.Internal, "compute proof: %v", err)
 	}
 	if !hmac.Equal(expected, proof.Hmac) {
-		return Machine{}, errUnauthenticated
+		return Machine{}, 0, errUnauthenticated
 	}
 
 	accepted := &pb.TunnelMessage{Message: &pb.TunnelMessage_Accepted{Accepted: &pb.TunnelAccepted{
 		KeepaliveInterval: durationpb.New(keepaliveInterval),
 	}}}
 	if err = stream.Send(accepted); err != nil {
-		return Machine{}, err
+		return Machine{}, 0, err
 	}
 
-	return Machine{ClusterID: hello.ClusterId, MachineID: hello.MachineId}, nil
+	return Machine{ClusterID: hello.ClusterId, MachineID: hello.MachineId}, rtt, nil
 }
 
 // computeHMAC returns the proof for the handshake transcript keyed with a key derived from the X25519 shared secret.

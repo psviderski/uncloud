@@ -41,6 +41,14 @@ type Conn struct {
 	// keepaliveInterval is how long the tunnel can be idle before Hub pings the machine through it. Hub chooses it and
 	// tells the machine in the handshake, so both ends of the tunnel have the same one.
 	keepaliveInterval time.Duration
+	// rtt is the round-trip time that Hub measured in the handshake.
+	rtt time.Duration
+}
+
+// RTT returns the round-trip time between Hub and the machine, measured once in the handshake. It's only known on the
+// Hub side and is zero on the machine side.
+func (c *Conn) RTT() time.Duration {
+	return c.rtt
 }
 
 func newConn(
