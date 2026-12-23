@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -77,6 +78,7 @@ func GetPublicIP() (netip.Addr, error) {
 		{"https://api.ipify.org", parsePlaintextIP},
 		{"https://ipinfo.io/ip", parsePlaintextIP},
 		{"http://ip-api.com/line/?fields=query", parsePlaintextIP},
+		{"https://api.ip2location.io/", parseIP2LocationIP},
 	}
 
 	for _, service := range services {
@@ -116,5 +118,15 @@ func queryIP(service string, parser func([]byte) (netip.Addr, error)) (netip.Add
 }
 
 func parsePlaintextIP(data []byte) (netip.Addr, error) {
-	return netip.ParseAddr(string(data))
+	return netip.ParseAddr(strings.TrimSpace(string(data)))
+}
+
+func parseIP2LocationIP(data []byte) (netip.Addr, error) {
+	var resp struct {
+		IP string `json:"ip"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return netip.Addr{}, fmt.Errorf("decode ip2location.io response: %w", err)
+	}
+	return netip.ParseAddr(strings.TrimSpace(resp.IP))
 }
