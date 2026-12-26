@@ -23,9 +23,15 @@ func TestCommandArgsValidation(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name:    "root rejects extra args",
+			name:    "root accept extra args",
 			newCmd:  NewRootCommand,
 			args:    []string{"extra"},
+			wantErr: false,
+		},
+		{
+			name:    "root rejects two extra args",
+			newCmd:  NewRootCommand,
+			args:    []string{"extra", "prod"},
 			wantErr: true,
 		},
 		{
