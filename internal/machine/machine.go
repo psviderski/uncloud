@@ -547,9 +547,13 @@ func (m *Machine) Run(ctx context.Context) error {
 			}
 
 			dnsResolver := dns.NewClusterResolver(m.store)
+			localSubnets := []netip.Prefix{m.state.Network.Subnet}
+			if m.state.Network.HasIPv6() {
+				localSubnets = append(localSubnets, m.state.Network.Subnet6)
+			}
 			dnsServer, err := dns.NewServer(
 				m.IP(),
-				m.state.Network.Subnet,
+				localSubnets,
 				dnsResolver,
 				m.config.DNSUpstreams,
 			)
@@ -860,10 +864,27 @@ func (m *Machine) InitCluster(ctx context.Context, req *pb.InitClusterRequest) (
 		return nil, status.Errorf(codes.InvalidArgument, "invalid network: %v", err)
 	}
 
-	if err = m.cluster.Init(ctx, clusterNetwork); err != nil {
+	// IPv6 for containers is opt-in: it's only enabled if an IPv6 network is provided.
+	var clusterNetwork6 netip.Prefix
+	if req.Network6 != nil {
+		if clusterNetwork6, err = req.Network6.ToPrefix(); err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid IPv6 network: %v", err)
+		}
+		if err = network.ValidateNetwork6(clusterNetwork6); err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid IPv6 network: %v", err)
+		}
+		clusterNetwork6 = clusterNetwork6.Masked()
+	}
+
+	if err = m.cluster.Init(ctx, clusterNetwork, clusterNetwork6); err != nil {
 		return nil, status.Errorf(codes.Internal, "init cluster: %v", err)
 	}
-	slog.Info("Cluster state initialised.", "network", clusterNetwork.String())
+	if clusterNetwork6.IsValid() {
+		slog.Info("Cluster state initialised.",
+			"network", clusterNetwork.String(), "network6", clusterNetwork6.String())
+	} else {
+		slog.Info("Cluster state initialised.", "network", clusterNetwork.String())
+	}
 
 	// Default the machine name to the machine's hostname when not explicitly provided.
 	machineName := req.MachineName
@@ -937,12 +958,14 @@ func (m *Machine) InitCluster(ctx context.Context, req *pb.InitClusterRequest) (
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
+	subnet6 := subnet6FromProto(addResp.Machine.Network)
 	// Update the machine state with the new cluster configuration. The machine owns its MachineInfo,
 	// so persist the data locally as the source of truth.
 	m.state.ID = addResp.Machine.Id
 	m.state.Name = addResp.Machine.Name
 	m.state.Network = &network.Config{
 		Subnet:        subnet,
+		Subnet6:       subnet6,
 		ManagementIP:  manageIP,
 		WireGuardPort: int(wgPort),
 		MTU:           wgMTU,
@@ -992,6 +1015,7 @@ func (m *Machine) JoinCluster(_ context.Context, req *pb.JoinClusterRequest) (*e
 
 	// Update the machine state with the provided cluster configuration.
 	subnet, _ := req.Machine.Network.Subnet.ToPrefix()
+	subnet6 := subnet6FromProto(req.Machine.Network)
 	manageIP, _ := req.Machine.Network.ManagementIp.ToAddr()
 	var publicIP netip.Addr
 	if req.Machine.PublicIp != nil {
@@ -1019,6 +1043,7 @@ func (m *Machine) JoinCluster(_ context.Context, req *pb.JoinClusterRequest) (*e
 	m.state.Name = req.Machine.Name
 	m.state.Network = &network.Config{
 		Subnet:        subnet,
+		Subnet6:       subnet6,
 		ManagementIP:  manageIP,
 		WireGuardPort: wgPort,
 		MTU:           wgMTU,
@@ -1048,6 +1073,9 @@ func (m *Machine) JoinCluster(_ context.Context, req *pb.JoinClusterRequest) (*e
 			AllEndpoints: omEndpoints,
 			PublicKey:    om.Network.PublicKey,
 		}
+		if omSubnet6 := subnet6FromProto(om.Network); omSubnet6.IsValid() {
+			peer.Subnet6 = &omSubnet6
+		}
 		if len(omEndpoints) > 0 {
 			peer.Endpoint = &omEndpoints[0]
 		}
@@ -1062,6 +1090,7 @@ func (m *Machine) JoinCluster(_ context.Context, req *pb.JoinClusterRequest) (*e
 		"id", m.state.ID,
 		"name", m.state.Name,
 		"subnet", m.state.Network.Subnet.String(),
+		"subnet6", m.state.Network.Subnet6.String(),
 		"management_ip", m.state.Network.ManagementIP.String(),
 		"peers", len(m.state.Network.Peers),
 	)
@@ -1157,11 +1186,27 @@ func (m *Machine) Info(ctx context.Context) *pb.MachineInfo {
 		OsPrettyName:  osName,
 		KernelVersion: kernelVersion,
 	}
+	if m.state.Network.Subnet6.IsValid() {
+		info.Network.Subnet6 = pb.NewIPPrefix(m.state.Network.Subnet6)
+	}
 	if m.state.PublicIP.IsValid() {
 		info.PublicIp = pb.NewIP(m.state.PublicIP)
 	}
 
 	return info
+}
+
+// subnet6FromProto returns the IPv6 subnet from the machine network config or the zero prefix if it's not set
+// or invalid.
+func subnet6FromProto(nc *pb.NetworkConfig) netip.Prefix {
+	if nc.GetSubnet6() == nil {
+		return netip.Prefix{}
+	}
+	subnet6, err := nc.Subnet6.ToPrefix()
+	if err != nil || !subnet6.Addr().Is6() {
+		return netip.Prefix{}
+	}
+	return subnet6
 }
 
 // Deprecated: use InspectMachine instead.

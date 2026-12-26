@@ -1,6 +1,7 @@
 package network
 
 import (
+	"crypto/rand"
 	"fmt"
 	"net"
 	"net/netip"
@@ -19,6 +20,53 @@ func ManagementIP(publicKey secret.Secret) netip.Addr {
 	bytes := [16]byte{0xfd, 0xcc}
 	copy(bytes[2:], publicKey[:14])
 	return netip.AddrFrom16(bytes)
+}
+
+// Subnet6Bits is the size of the IPv6 subnet allocated to every machine for its containers when IPv6 is enabled
+// for the cluster. A /64 is what Docker and most IPv6 tooling expect for a single L2 segment.
+const Subnet6Bits = 64
+
+// ManagementNetwork is the IPv6 range the management IPs of all machines and users are derived from.
+// See ManagementIP.
+var ManagementNetwork = netip.MustParsePrefix("fdcc::/16")
+
+// NewRandomULANetwork generates a random IPv6 unique local address (ULA) /48 network as described in RFC 4193:
+// the fd00::/8 prefix followed by a random 40-bit global ID. The result never overlaps with ManagementNetwork.
+func NewRandomULANetwork() (netip.Prefix, error) {
+	for {
+		bytes := [16]byte{0xfd}
+		if _, err := rand.Read(bytes[1:6]); err != nil {
+			return netip.Prefix{}, fmt.Errorf("generate random IPv6 global ID: %w", err)
+		}
+		prefix := netip.PrefixFrom(netip.AddrFrom16(bytes), 48)
+		if !ManagementNetwork.Overlaps(prefix) {
+			return prefix, nil
+		}
+	}
+}
+
+// ValidateNetwork6 checks that the prefix can be used as the cluster IPv6 network machine subnets (/64)
+// are allocated from.
+func ValidateNetwork6(prefix netip.Prefix) error {
+	if !prefix.IsValid() {
+		return fmt.Errorf("invalid IPv6 network")
+	}
+	if !prefix.Addr().Is6() || prefix.Addr().Is4In6() {
+		return fmt.Errorf("'%s' is not an IPv6 network", prefix)
+	}
+	if prefix.Bits() == 0 || prefix.Bits() > Subnet6Bits {
+		return fmt.Errorf("IPv6 network '%s' must have a prefix length between /1 and /%d "+
+			"to allocate a /%d subnet for every machine", prefix, Subnet6Bits, Subnet6Bits)
+	}
+	if prefix.Overlaps(ManagementNetwork) {
+		return fmt.Errorf("IPv6 network '%s' overlaps with the network '%s' reserved for cluster management traffic",
+			prefix, ManagementNetwork)
+	}
+	if addr := prefix.Addr(); addr.IsLinkLocalUnicast() || addr.IsMulticast() || addr.IsLoopback() ||
+		addr.IsUnspecified() {
+		return fmt.Errorf("IPv6 network '%s' must be a unique local (ULA) or global unicast range", prefix)
+	}
+	return nil
 }
 
 func prefixToIPNet(prefix netip.Prefix) net.IPNet {

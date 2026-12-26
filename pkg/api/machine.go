@@ -84,7 +84,9 @@ type MachineMember struct {
 
 // MachineNetwork describes a machine's WireGuard network configuration.
 type MachineNetwork struct {
-	Subnet       netip.Prefix
+	Subnet netip.Prefix
+	// Subnet6 is the IPv6 subnet of the machine. It's the zero value if IPv6 is not enabled for the cluster.
+	Subnet6      netip.Prefix
 	ManagementIP netip.Addr
 	Endpoints    []netip.AddrPort
 	// PublicKey is the WireGuard public key.
@@ -118,6 +120,11 @@ func machineMemberFromProto(pbMember *pb.MachineMember) MachineMember {
 		if m.Network.Subnet != nil {
 			if subnet, err := m.Network.Subnet.ToPrefix(); err == nil {
 				network.Subnet = subnet
+			}
+		}
+		if m.Network.Subnet6 != nil {
+			if subnet6, err := m.Network.Subnet6.ToPrefix(); err == nil {
+				network.Subnet6 = subnet6
 			}
 		}
 		if m.Network.ManagementIp != nil {

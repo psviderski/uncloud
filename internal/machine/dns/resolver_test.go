@@ -106,3 +106,36 @@ func newMachineRecord(machineID, machineName, prefix string) *pb.MachineInfo {
 		},
 	}
 }
+
+func TestClusterResolver_IPv6(t *testing.T) {
+	t.Parallel()
+
+	web1 := newRecord("svc-id-1", "web", "10.210.0.2", "mach-1")
+	web1.Container.NetworkSettings.Networks["uncloud"].GlobalIPv6Address = "fd12:3456:789a::2"
+	// A container on a machine without an IPv6 subnet has only an IPv4 address.
+	web2 := newRecord("svc-id-1", "web", "10.210.1.2", "mach-2")
+
+	r := NewClusterResolver(nil)
+	r.updateServiceIPs([]store.ContainerRecord{web1, web2})
+
+	want := []netip.Addr{
+		netip.MustParseAddr("10.210.0.2"),
+		netip.MustParseAddr("10.210.1.2"),
+		netip.MustParseAddr("fd12:3456:789a::2"),
+	}
+	assert.ElementsMatch(t, want, r.Resolve("web"))
+	assert.ElementsMatch(t, want, r.Resolve("svc-id-1"))
+	assert.ElementsMatch(t, []netip.Addr{want[0], want[2]}, r.Resolve("mach-1.m.web"))
+	assert.ElementsMatch(t, []netip.Addr{want[1]}, r.Resolve("mach-2.m.web"))
+
+	mach1 := newMachineRecord("x0y0z0", "mach-1", "10.210.0.0/24")
+	mach1.Network.Subnet6 = pb.NewIPPrefix(netip.MustParsePrefix("fd12:3456:789a::/64"))
+	mach2 := newMachineRecord("x1y1z1", "mach-2", "10.210.1.0/24")
+	r.updateMachineIPs([]*pb.MachineInfo{mach1, mach2})
+
+	wantMach1 := []netip.Addr{netip.MustParseAddr("10.210.0.1"), netip.MustParseAddr("fd12:3456:789a::1")}
+	assert.Equal(t, wantMach1, r.Resolve("mach-1.m"))
+	assert.Equal(t, wantMach1, r.Resolve("x0y0z0.m"))
+	assert.Equal(t, []netip.Addr{netip.MustParseAddr("10.210.1.1")}, r.Resolve("mach-2.m"))
+	assert.ElementsMatch(t, append(wantMach1, netip.MustParseAddr("10.210.1.1")), r.Resolve("m"))
+}

@@ -41,8 +41,10 @@ type Resolver interface {
 // Server is an embedded internal DNS server for service discovery and forwarding external queries
 // to upstream DNS servers.
 type Server struct {
-	listenAddr      netip.Addr
-	localSubnet     netip.Prefix
+	listenAddr netip.Addr
+	// localSubnets are the IPv4 and optional IPv6 subnets of the local machine used to prefer local containers
+	// in the 'nearest' mode.
+	localSubnets    []netip.Prefix
 	resolver        Resolver
 	upstreamServers []netip.AddrPort
 
@@ -56,7 +58,9 @@ type Server struct {
 // NewServer creates a new DNS server with the given configuration.
 // If upstreams is nil, nameservers from /etc/resolv.conf will be used. An empty upstreams list means to only resolve
 // internal DNS queries and not forward any external queries.
-func NewServer(listenAddr netip.Addr, localSubnet netip.Prefix, resolver Resolver, upstreams []netip.AddrPort) (*Server, error) {
+func NewServer(
+	listenAddr netip.Addr, localSubnets []netip.Prefix, resolver Resolver, upstreams []netip.AddrPort,
+) (*Server, error) {
 	if !listenAddr.IsValid() {
 		return nil, fmt.Errorf("invalid listen address: %s", listenAddr)
 	}
@@ -90,7 +94,7 @@ func NewServer(listenAddr netip.Addr, localSubnet netip.Prefix, resolver Resolve
 
 	return &Server{
 		listenAddr:       listenAddr,
-		localSubnet:      localSubnet,
+		localSubnets:     localSubnets,
 		resolver:         resolver,
 		upstreamServers:  upstreams,
 		forwardSemaphore: make(chan struct{}, maxConcurrentForwards),
@@ -209,14 +213,19 @@ func (s *Server) handleRequest(w dns.ResponseWriter, req *dns.Msg) {
 	resp.RecursionAvailable = true
 
 	switch q.Qtype {
-	case dns.TypeA:
-		records := s.handleAQuery(q.Name)
+	case dns.TypeA, dns.TypeAAAA:
+		records, found := s.handleAddressQuery(q.Name, q.Qtype)
 		if len(records) > 0 {
-			log.Debug("Found A records for internal DNS query.", "count", len(records))
+			log.Debug("Found address records for internal DNS query.", "count", len(records))
 			resp.Answer = append(resp.Answer, records...)
-		} else {
+		} else if !found {
 			log.Debug("No records found for internal DNS query.")
 			resp.SetRcode(req, dns.RcodeNameError)
+		} else {
+			// The name exists but doesn't have records of the requested type (NODATA), e.g. an AAAA query for
+			// a service in an IPv4-only cluster. Don't return NXDOMAIN as resolvers may then treat the name as
+			// non-existent for all types and skip or fail the A query.
+			log.Debug("No records of the requested type found for internal DNS query.")
 		}
 		// TODO: Handle other query types (SRV, TXT, etc.) as needed.
 	}
@@ -290,14 +299,27 @@ func (s *Server) forwardRequest(req *dns.Msg, proto string) (*dns.Msg, error) {
 	return nil, lastErr
 }
 
-// handleAQuery processes an A query for the internal domain and returns A records for the requested name.
-// The internal domain suffix is already stripped from the name. An empty list is returned if no records are found.
-func (s *Server) handleAQuery(name string) []dns.RR {
+// handleAddressQuery processes an A or AAAA query for the internal domain and returns the records of the requested
+// type for the name: A records for IPv4 addresses and AAAA records for IPv6 addresses. found reports whether
+// the name resolves to any address regardless of its family, which allows to distinguish a non-existent name
+// (NXDOMAIN) from a name without records of the requested type (NODATA).
+func (s *Server) handleAddressQuery(name string, qtype uint16) (records []dns.RR, found bool) {
 	unname, mode := extractModeFromDomain(trimInternalDomain(name))
-	ips := s.resolver.Resolve(unname)
-	if len(ips) == 0 {
+	allIPs := s.resolver.Resolve(unname)
+	if len(allIPs) == 0 {
 		s.log.Debug("Failed to resolve internal name.", "name", name)
-		return nil
+		return nil, false
+	}
+
+	// Keep only the addresses of the requested family.
+	ips := make([]netip.Addr, 0, len(allIPs))
+	for _, ip := range allIPs {
+		if ip.Is4() == (qtype == dns.TypeA) {
+			ips = append(ips, ip)
+		}
+	}
+	if len(ips) == 0 {
+		return nil, true
 	}
 	s.log.Debug("Resolved service internal name.", "name", name, "ips", ips)
 
@@ -312,10 +334,10 @@ func (s *Server) handleAQuery(name string) []dns.RR {
 		// and nothing additional to do for round-robin (mode == "rr").
 
 		if mode == "nearest" {
-			// Sort IPs on local subnet to the top.
+			// Sort IPs on local subnets to the top.
 			slices.SortFunc(ips, func(a, b netip.Addr) int {
-				aIsLocal := s.localSubnet.Contains(a)
-				bIsLocal := s.localSubnet.Contains(b)
+				aIsLocal := s.isLocal(a)
+				bIsLocal := s.isLocal(b)
 				if aIsLocal && !bIsLocal {
 					return -1
 				} else if bIsLocal && !aIsLocal {
@@ -326,22 +348,34 @@ func (s *Server) handleAQuery(name string) []dns.RR {
 		}
 	}
 
-	// Create A records for each IP.
-	records := make([]dns.RR, 0, len(ips))
+	// Create an A or AAAA record for each IP.
+	records = make([]dns.RR, 0, len(ips))
 	for _, ip := range ips {
-		records = append(records, &dns.A{
-			Hdr: dns.RR_Header{
-				Name:   name,
-				Rrtype: dns.TypeA,
-				Class:  dns.ClassINET,
-				// TODO: should we increate the TTL to some reasonably small value like 5-30 seconds to allow
-				//  at least some caching?
-				Ttl: 0,
-			},
-			A: net.ParseIP(ip.String()),
-		})
+		hdr := dns.RR_Header{
+			Name:   name,
+			Rrtype: qtype,
+			Class:  dns.ClassINET,
+			// TODO: should we increate the TTL to some reasonably small value like 5-30 seconds to allow
+			//  at least some caching?
+			Ttl: 0,
+		}
+		if qtype == dns.TypeA {
+			records = append(records, &dns.A{Hdr: hdr, A: net.IP(ip.AsSlice())})
+		} else {
+			records = append(records, &dns.AAAA{Hdr: hdr, AAAA: net.IP(ip.AsSlice())})
+		}
 	}
-	return records
+	return records, true
+}
+
+// isLocal returns true if the IP belongs to one of the subnets of the local machine.
+func (s *Server) isLocal(ip netip.Addr) bool {
+	for _, subnet := range s.localSubnets {
+		if subnet.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseNameserversFromResolvConf parses the nameservers from /etc/resolv.conf.
