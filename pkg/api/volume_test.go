@@ -102,6 +102,85 @@ func TestVolumeSpec_MatchesDockerVolume(t *testing.T) {
 			expected: false,
 		},
 		{
+			name: "match global volume created on another machine with unknown options",
+			spec: VolumeSpec{
+				Type: VolumeTypeVolume,
+				VolumeOptions: &VolumeOptions{
+					Driver: &mount.Driver{
+						Name: "custom:latest",
+						Options: map[string]string{
+							"foo": "bar",
+						},
+					},
+				},
+			},
+			vol: volume.Volume{
+				Driver: "custom:latest",
+				Scope:  "global",
+			},
+			expected: true,
+		},
+		{
+			name: "non-match global volume with different driver options",
+			spec: VolumeSpec{
+				Type: VolumeTypeVolume,
+				VolumeOptions: &VolumeOptions{
+					Driver: &mount.Driver{
+						Name: "custom:latest",
+						Options: map[string]string{
+							"foo": "baz",
+						},
+					},
+				},
+			},
+			vol: volume.Volume{
+				Driver: "custom:latest",
+				Options: map[string]string{
+					"foo": "bar",
+				},
+				Scope: "global",
+			},
+			expected: false,
+		},
+		{
+			name: "non-match global volume with different driver name",
+			spec: VolumeSpec{
+				Type: VolumeTypeVolume,
+				VolumeOptions: &VolumeOptions{
+					Driver: &mount.Driver{
+						Name: "custom:latest",
+						Options: map[string]string{
+							"foo": "bar",
+						},
+					},
+				},
+			},
+			vol: volume.Volume{
+				Driver: "another:latest",
+				Scope:  "global",
+			},
+			expected: false,
+		},
+		{
+			name: "non-match local volume without driver options",
+			spec: VolumeSpec{
+				Type: VolumeTypeVolume,
+				VolumeOptions: &VolumeOptions{
+					Driver: &mount.Driver{
+						Name: "local",
+						Options: map[string]string{
+							"foo": "bar",
+						},
+					},
+				},
+			},
+			vol: volume.Volume{
+				Driver: "local",
+				Scope:  "local",
+			},
+			expected: false,
+		},
+		{
 			name: "match external volume without driver by name only",
 			spec: VolumeSpec{
 				Name: "external",

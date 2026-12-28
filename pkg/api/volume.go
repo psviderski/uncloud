@@ -24,6 +24,9 @@ const (
 
 	// VolumeDriverLocal is the default volume driver for local named Docker volumes.
 	VolumeDriverLocal = "local"
+
+	// VolumeScopeGlobal is the scope of Docker volumes that are shared between machines by their volume driver.
+	VolumeScopeGlobal = "global"
 )
 
 // VolumeSpec defines a volume mount specification. As of April 2025, the volume must be created before deploying
@@ -146,6 +149,12 @@ func (v *VolumeSpec) MatchesDockerVolume(vol volume.Volume) bool {
 
 		if spec.VolumeOptions.Driver.Name != volDriver {
 			return false
+		}
+
+		// Docker stores the driver options only on the machine where the volume was created. A driver with the global
+		// scope makes the volume available on other machines as well but they don't know the options it was created with.
+		if vol.Scope == VolumeScopeGlobal && len(vol.Options) == 0 {
+			return true
 		}
 
 		if !reflect.DeepEqual(spec.VolumeOptions.Driver.Options, vol.Options) {
