@@ -370,7 +370,7 @@ func TestVolumeScheduler_Schedule(t *testing.T) {
 							Type: api.VolumeTypeVolume,
 							VolumeOptions: &api.VolumeOptions{
 								Driver: &mount.Driver{
-									Name:    "custom:latest",
+									Name:    "custom",
 									Options: map[string]string{"size": "10G"},
 								},
 							},

@@ -219,3 +219,32 @@ func TestVolumeSpec_MatchesDockerVolume(t *testing.T) {
 		})
 	}
 }
+
+func TestMatchesDockerVolumeDriver(t *testing.T) {
+	tests := []struct {
+		name      string
+		driver    string
+		volDriver string
+		expected  bool
+	}{
+		{"built-in local driver", "local", "local", true},
+		{"legacy plugin without tag", "custom", "custom", true},
+		{"plugin or alias without tag", "custom", "custom:latest", true},
+		{"plugin with explicit latest tag", "custom:latest", "custom:latest", true},
+		{"plugin with repository", "vieux/sshfs", "vieux/sshfs:latest", true},
+		{"plugin with default registry", "docker.io/vieux/sshfs", "vieux/sshfs:latest", true},
+		{"plugin with registry port", "localhost:5000/custom", "localhost:5000/custom:latest", true},
+		{"no tag doesn't match another tag", "custom", "custom:v1", false},
+		{"different tags", "custom:v2", "custom:v1", false},
+		{"different plugins", "custom", "another:latest", false},
+		{"explicit tag doesn't match legacy plugin", "custom:latest", "custom", false},
+		{"invalid image name matches exactly", "Custom", "Custom", true},
+		{"invalid image name", "Custom", "custom:latest", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, matchesDockerVolumeDriver(tt.driver, tt.volDriver))
+		})
+	}
+}
