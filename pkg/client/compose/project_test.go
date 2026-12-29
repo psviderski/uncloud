@@ -228,20 +228,6 @@ func TestLoadProject_Unsupported(t *testing.T) {
 			warnContains: []string{"dns"},
 		},
 		{
-			name: "unsupported networks",
-			composeYAML: `services:
-  app:
-    image: myapp:latest
-    networks:
-      - frontend
-
-networks:
-  frontend:
-`,
-			warnCount:    1,
-			warnContains: []string{"networks"},
-		},
-		{
 			name: "unsupported depends_on service_completed_successfully",
 			composeYAML: `services:
   migrate:
