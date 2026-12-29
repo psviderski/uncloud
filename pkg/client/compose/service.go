@@ -5,11 +5,14 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/mount"
+	"github.com/docker/go-units"
 	"github.com/opencontainers/go-digest"
 	"github.com/psviderski/uncloud/pkg/api"
 	cdi "tags.cncf.io/container-device-interface/pkg/parser"
@@ -138,8 +141,14 @@ func ServiceSpecFromCompose(project *types.Project, serviceName string) (api.Ser
 		}
 	}
 
-	// TODO: can service.tmpfs be handled as tmpfs volume mounts as well?
-	volumeSpecs, volumeMounts, err := volumeSpecsFromCompose(project.Volumes, service.Volumes)
+	// Service-level tmpfs mounts are handled as tmpfs volume mounts.
+	tmpfsVolumes, err := tmpfsVolumesFromCompose(service.Tmpfs)
+	if err != nil {
+		return spec, err
+	}
+	serviceVolumes := slices.Concat(service.Volumes, tmpfsVolumes)
+
+	volumeSpecs, volumeMounts, err := volumeSpecsFromCompose(project.Volumes, serviceVolumes)
 	if err != nil {
 		return spec, err
 	}
@@ -403,6 +412,55 @@ func tmpfsVolumeSpecFromCompose(serviceVolume types.ServiceVolumeConfig) api.Vol
 	}
 
 	return spec
+}
+
+// tmpfsVolumesFromCompose converts the service-level tmpfs mounts to tmpfs volumes in the long volume syntax.
+// Each mount has the format "target[:options]" where options is a comma-separated list of tmpfs mount options.
+func tmpfsVolumesFromCompose(tmpfs []string) ([]types.ServiceVolumeConfig, error) {
+	volumes := make([]types.ServiceVolumeConfig, 0, len(tmpfs))
+	for _, t := range tmpfs {
+		target, options, _ := strings.Cut(t, ":")
+		vol := types.ServiceVolumeConfig{
+			Type:   types.VolumeTypeTmpfs,
+			Target: target,
+		}
+
+		var opts types.ServiceVolumeTmpfs
+		if options != "" {
+			for opt := range strings.SplitSeq(options, ",") {
+				switch key, value, _ := strings.Cut(opt, "="); key {
+				case "size":
+					size, err := units.RAMInBytes(value)
+					if err != nil {
+						return nil, fmt.Errorf("invalid size '%s' in tmpfs mount '%s': %w", value, t, err)
+					}
+					opts.Size = types.UnitBytes(size)
+				case "mode":
+					mode, err := strconv.ParseUint(value, 8, 32)
+					if err != nil {
+						return nil, fmt.Errorf("invalid mode '%s' in tmpfs mount '%s': %w", value, t, err)
+					}
+					opts.Mode = uint32(mode)
+				case "ro":
+					vol.ReadOnly = true
+				case "rw":
+					vol.ReadOnly = false
+				case "noexec", "nosuid", "nodev":
+					// Docker sets these options for all tmpfs mounts by default.
+				default:
+					return nil, fmt.Errorf("unsupported option '%s' in tmpfs mount '%s', supported options are: "+
+						"size, mode, ro, rw, noexec, nosuid, nodev", opt, t)
+				}
+			}
+		}
+		if opts.Size != 0 || opts.Mode != 0 {
+			vol.Tmpfs = &opts
+		}
+
+		volumes = append(volumes, vol)
+	}
+
+	return volumes, nil
 }
 
 func ulimitsFromCompose(ulimits map[string]*types.UlimitsConfig) map[string]api.Ulimit {

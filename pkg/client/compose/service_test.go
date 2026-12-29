@@ -935,6 +935,140 @@ services:
 	}
 }
 
+func TestServiceSpecFromCompose_ServiceTmpfs(t *testing.T) {
+	t.Parallel()
+
+	type volumeMount struct {
+		volType  string
+		tmpfs    *mount.TmpfsOptions
+		readOnly bool
+	}
+
+	tests := []struct {
+		name        string
+		composeYAML string
+		// want maps the container path to the expected volume mounted there.
+		want    map[string]volumeMount
+		wantErr string
+	}{
+		{
+			name: "single path",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    tmpfs: /run
+`,
+			want: map[string]volumeMount{
+				"/run": {volType: api.VolumeTypeTmpfs},
+			},
+		},
+		{
+			name: "list with options",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    tmpfs:
+      - /run
+      - /tmp:rw,noexec,nosuid,nodev,size=65536k,mode=1777
+      - /cache:ro,size=1g
+`,
+			want: map[string]volumeMount{
+				"/run": {volType: api.VolumeTypeTmpfs},
+				"/tmp": {
+					volType: api.VolumeTypeTmpfs,
+					tmpfs:   &mount.TmpfsOptions{SizeBytes: 64 * units.MiB, Mode: 0o1777},
+				},
+				"/cache": {
+					volType:  api.VolumeTypeTmpfs,
+					tmpfs:    &mount.TmpfsOptions{SizeBytes: units.GiB},
+					readOnly: true,
+				},
+			},
+		},
+		{
+			name: "together with volumes",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    tmpfs:
+      - /tmp:size=1m
+    volumes:
+      - data:/data
+      - type: tmpfs
+        target: /cache
+volumes:
+  data:
+`,
+			want: map[string]volumeMount{
+				"/tmp":   {volType: api.VolumeTypeTmpfs, tmpfs: &mount.TmpfsOptions{SizeBytes: units.MiB}},
+				"/data":  {volType: api.VolumeTypeVolume},
+				"/cache": {volType: api.VolumeTypeTmpfs},
+			},
+		},
+		{
+			name: "unsupported option",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    tmpfs: /run:uid=1000
+`,
+			wantErr: "unsupported option 'uid=1000' in tmpfs mount '/run:uid=1000'",
+		},
+		{
+			name: "invalid size",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    tmpfs: /run:size=50%
+`,
+			wantErr: "invalid size '50%' in tmpfs mount '/run:size=50%'",
+		},
+		{
+			name: "invalid mode",
+			composeYAML: `
+services:
+  test:
+    image: nginx
+    tmpfs: /run:mode=0999
+`,
+			wantErr: "invalid mode '0999' in tmpfs mount '/run:mode=0999'",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project, err := LoadProjectFromContent(context.Background(), tt.composeYAML)
+			require.NoError(t, err)
+
+			spec, err := ServiceSpecFromCompose(project, "test")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, spec.Validate())
+
+			got := make(map[string]volumeMount)
+			for _, m := range spec.Container.VolumeMounts {
+				vol, ok := spec.Volume(m.VolumeName)
+				require.True(t, ok, "volume '%s' mounted to '%s' not found", m.VolumeName, m.ContainerPath)
+
+				got[m.ContainerPath] = volumeMount{
+					volType:  vol.Type,
+					tmpfs:    vol.TmpfsOptions,
+					readOnly: m.ReadOnly,
+				}
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestServiceSpecFromCompose_Labels(t *testing.T) {
 	t.Parallel()
 
