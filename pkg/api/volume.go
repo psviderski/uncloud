@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/distribution/reference"
 	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/volume"
 	"github.com/google/go-cmp/cmp"
@@ -24,6 +25,9 @@ const (
 
 	// VolumeDriverLocal is the default volume driver for local named Docker volumes.
 	VolumeDriverLocal = "local"
+
+	// VolumeScopeGlobal is the scope of Docker volumes that are shared between machines by their volume driver.
+	VolumeScopeGlobal = "global"
 )
 
 // VolumeSpec defines a volume mount specification. As of April 2025, the volume must be created before deploying
@@ -144,8 +148,17 @@ func (v *VolumeSpec) MatchesDockerVolume(vol volume.Volume) bool {
 			volDriver = VolumeDriverLocal
 		}
 
-		if spec.VolumeOptions.Driver.Name != volDriver {
+		if !matchesDockerVolumeDriver(spec.VolumeOptions.Driver.Name, volDriver) {
 			return false
+		}
+
+		// Docker doesn't ask the volume driver for the options. It stores them locally on the machine where the volume
+		// was created and has no API to update them. A driver with the global scope makes the volume available on other
+		// machines as well, but Docker reports empty options for it there. Comparing with the options from the machine
+		// that has them would be unreliable as they may become stale, for example, if the volume is recreated on another
+		// machine. So accept a global volume with unknown options if its name and driver match.
+		if vol.Scope == VolumeScopeGlobal && len(vol.Options) == 0 {
+			return true
 		}
 
 		if !reflect.DeepEqual(spec.VolumeOptions.Driver.Options, vol.Options) {
@@ -154,6 +167,21 @@ func (v *VolumeSpec) MatchesDockerVolume(vol volume.Volume) bool {
 	}
 
 	return true
+}
+
+// matchesDockerVolumeDriver checks if the driver name from a volume spec refers to the driver reported by Docker for
+// a volume. Docker resolves plugin names and aliases as normalised image names, so 'name' refers to the plugin
+// 'name:latest'. The built-in local driver and legacy plugins don't have a tag and are matched by their exact name.
+func matchesDockerVolumeDriver(name, volDriver string) bool {
+	if name == volDriver {
+		return true
+	}
+
+	ref, err := reference.ParseNormalizedNamed(name)
+	if err != nil {
+		return false
+	}
+	return reference.FamiliarString(reference.TagNameOnly(ref)) == volDriver
 }
 
 func (v *VolumeSpec) Clone() VolumeSpec {

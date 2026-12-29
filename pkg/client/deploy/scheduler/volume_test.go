@@ -319,6 +319,68 @@ func TestVolumeScheduler_Schedule(t *testing.T) {
 				"and has all required volumes: 'vol1'",
 		},
 		{
+			name: "service with existing global volume moved to machine that doesn't know volume options",
+			machines: []*Machine{
+				{
+					Info: &pb.MachineInfo{
+						Id:   "machine1",
+						Name: "machine1",
+					},
+					Volumes: []volume.Volume{
+						{
+							Name:    "vol1",
+							Driver:  "custom:latest",
+							Options: map[string]string{"size": "10G"},
+							Scope:   "global",
+						},
+					},
+				},
+				{
+					Info: &pb.MachineInfo{
+						Id:   "machine2",
+						Name: "machine2",
+					},
+					Volumes: []volume.Volume{
+						{
+							Name:   "vol1",
+							Driver: "custom:latest",
+							Scope:  "global",
+						},
+					},
+				},
+			},
+			serviceSpecs: []api.ServiceSpec{
+				{
+					Name: "service1",
+					Placement: api.Placement{
+						Machines: []string{"machine2"},
+					},
+					Container: api.ContainerSpec{
+						Image: "portainer/pause:latest",
+						VolumeMounts: []api.VolumeMount{
+							{
+								VolumeName:    "vol1",
+								ContainerPath: "/data",
+							},
+						},
+					},
+					Volumes: []api.VolumeSpec{
+						{
+							Name: "vol1",
+							Type: api.VolumeTypeVolume,
+							VolumeOptions: &api.VolumeOptions{
+								Driver: &mount.Driver{
+									Name:    "custom",
+									Options: map[string]string{"size": "10G"},
+								},
+							},
+						},
+					},
+				},
+			},
+			want: map[string][]api.VolumeSpec{},
+		},
+		{
 			name: "multiple services with multiple volumes, some shared",
 			machines: []*Machine{
 				{
