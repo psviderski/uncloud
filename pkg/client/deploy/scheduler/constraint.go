@@ -85,6 +85,9 @@ func (c *VolumesConstraint) Evaluate(machine *Machine) bool {
 		if v.Type != api.VolumeTypeVolume {
 			continue
 		}
+		// Compare with the defaults applied, as the scheduled volume specs are defaulted. For example, the driver
+		// name is empty in the spec but "local" in the scheduled volume.
+		v = v.SetDefaults()
 
 		// Check if the required volume already exists on the machine.
 		if slices.ContainsFunc(machine.Volumes, func(vol volume.Volume) bool {
