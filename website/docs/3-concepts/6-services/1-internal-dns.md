@@ -2,6 +2,13 @@
 
 Services can be addressed on the internal WireGuard network by service name, service ID, or a machine-scoped service name:
 
+:::info note
+
+Services using the [host network mode](../2-ingress/2-publishing-services.md#host-network-mode) (`network_mode: host`)
+have no internal DNS records because their containers are not attached to the cluster network.
+
+:::
+
 ## Service name
 
 ```

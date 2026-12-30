@@ -85,6 +85,33 @@ services:
       - api.domain.tld:9000/https   # Another port can be published with a different hostname
 ```
 
+## Host network mode
+
+Set `network_mode: host` to run a service's containers directly in the host machine's network namespace instead of the
+cluster network. The application binds its ports on the host itself, so there is nothing to publish:
+
+```yaml title="compose.yaml"
+services:
+  dns:
+    image: coredns/coredns:latest
+    network_mode: host
+```
+
+Only the `host` mode is supported. Any other `network_mode` value is rejected.
+
+Host network containers are not attached to the cluster network, which has the following consequences:
+
+- `ports` and `x-ports` can't be used with `network_mode: host` and are rejected. Caddy can't route HTTP/HTTPS traffic
+  to the service because its containers have no cluster IP.
+- The service has no [internal DNS](../6-services/1-internal-dns.md) records, so other services can't reach it by its
+  service name. Use the address of the machine it runs on instead.
+- `uc ps` shows no IP address for its containers.
+- Deployments replace its containers with the `stop-first`
+  [update order](../../4-guides/1-deployments/4-rolling-deployments.md#update-order) by default, which causes a brief
+  downtime.
+- Uncloud doesn't know which ports the application listens on. If you run multiple replicas on the same machine, the
+  application must be able to share or pick its ports itself, for example by using `SO_REUSEPORT`.
+
 ## Custom Caddy configuration
 
 For advanced routing and behavior, use `x-caddy` instead of `x-ports`. It allows you to provide custom Caddy
